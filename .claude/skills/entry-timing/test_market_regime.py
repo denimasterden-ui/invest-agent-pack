@@ -1,0 +1,209 @@
+"""Сценарные тесты светофора market_regime.py — без сети: yfinance подменён синтетическими рядами.
+
+Запуск:  "$INVEST_PY" .claude/skills/entry-timing/test_market_regime.py -v
+Каждый тест задаёт хвост рядов под сценарий гипотезы и проверяет цвета ламп и сводку трека.
+"""
+import io
+import json
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).parent))
+import market_regime as mr  # noqa: E402
+
+N = 260
+BASE = {"^GSPC": 7000, "^NDX": 25000, "^VIX": 30, "^VIX9D": 24.2, "^VIX3M": 20, "HYG": 76.4,
+        "DX-Y.NYB": 104, "^TNX": 4.95, "^SOX": 8500, "SMH": 410, "SPY": 700, "NVDA": 135, "MU": 600,
+        "DRAM": 34, "NBIS": 84, "CRWV": 40, "ANT": 87, "BIZD": 12, "GLD": 320, "RSP": 210, "IWD": 250,
+        "IWF": 103, "KRE": 69}
+
+
+def series(base, tail=()):
+    """Ровный ряд base, последние значения — tail."""
+    return [base] * (N - len(tail)) + list(tail)
+
+
+def ohlc(closes, volume=None, highs=None, opens=None):
+    idx = pd.date_range("2025-11-01", periods=len(closes), freq="B")
+    return pd.DataFrame({"Open": opens or closes, "High": highs or closes, "Low": closes, "Close": closes,
+                         "Volume": volume or [1e6] * len(closes)}, index=idx)
+
+
+def curve_tail(values):
+    """Хвост ^VIX9D при ^VIX3M = 20 → кривая VIX 9д/3м = values."""
+    return [20 * v for v in values]
+
+
+class Base(unittest.TestCase):
+    def run_regime(self, overrides=None, state=None):
+        """overrides: {тикер: DataFrame или список close}. Возвращает (статусы по имени, stdout, rows)."""
+        frames = {t: ohlc(series(v)) for t, v in BASE.items()}
+        for t, v in (overrides or {}).items():
+            frames[t] = v if isinstance(v, pd.DataFrame) else ohlc(v)
+
+        class FakeTicker:
+            def __init__(self, t):
+                self.t = t
+
+            def history(self, period=None, **_):
+                return frames[self.t].copy()
+
+        tmp = Path(self.tmp.name)
+        if state is not None:
+            (tmp / "state.json").write_text(json.dumps(state, ensure_ascii=False))
+        out_json = tmp / "r.json"
+        buf = io.StringIO()
+        with mock.patch.object(mr.yf, "Ticker", FakeTicker), \
+                mock.patch.object(mr, "STATE", tmp / "state.json"), \
+                mock.patch.object(mr, "JOURNAL", tmp / "journal.md"), \
+                mock.patch.object(mr, "HISTORY", tmp / "history.jsonl"), \
+                mock.patch.object(sys, "argv", ["market_regime.py", "--json", str(out_json)]), \
+                mock.patch.dict("os.environ", {}, clear=False) as env, redirect_stdout(buf):
+            env.pop("TG_BOT_TOKEN", None)
+            mr.main()
+        rows = json.loads(out_json.read_text())["rows"]
+        return {r["name"]: r["status"] for r in rows}, buf.getvalue(), rows
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+
+class TestPhase1(Base):
+    def test_panic_now_all_red(self):
+        """Сейчас (20.11): кривая 1.21 в первый раз, GLD обновляет минимумы, SPY/RSP падают → Ф1 0/3, пика нет."""
+        st, out, _ = self.run_regime({
+            "^VIX9D": series(24.2), "GLD": series(340, [335, 330, 325, 320]),
+            "SPY": series(730, [720, 710, 700]), "RSP": series(215, [213, 211, 210])})
+        self.assertEqual(st["Ф1 пик паники (ранний)"], "off")
+        self.assertEqual(st["Ф1 конец · кривая VIX < 1.0"], "off")
+        self.assertEqual(st["Ф1 конец · GLD перестал падать"], "off")
+        self.assertEqual(st["Ф1 конец · RSP и SPY растут вместе (3 дн.)"], "off")
+        self.assertIn("признаков конца 0/3, пик паники нет", out)
+
+    def test_panic_peak_waiting_rollover(self):
+        """Паника дошла до 1.40 и держится → 🟡 (пик ≥1.30, отката ≥0.15 ещё нет)."""
+        st, _, _ = self.run_regime({"^VIX9D": series(24, curve_tail([1.2, 1.3, 1.4, 1.38]))})
+        self.assertEqual(st["Ф1 пик паники (ранний)"], "wait")
+
+    def test_panic_peak_rolled_over(self):
+        """Пик 1.40 в волне, сейчас 1.22 (откат 0.18) → 🟢 ранний сигнал, сводка «пик паники ДА»."""
+        st, out, _ = self.run_regime({"^VIX9D": series(24, curve_tail([1.3, 1.4, 1.3, 1.22]))})
+        self.assertEqual(st["Ф1 пик паники (ранний)"], "on")
+        self.assertIn("пик паники ДА", out)
+
+    def test_weak_panic_does_not_signal(self):
+        """Слабая волна (пик 1.25, откат к 1.05) — по бэктесту даёт слабый отскок → 🔴."""
+        st, _, _ = self.run_regime({"^VIX9D": series(24, curve_tail([1.2, 1.25, 1.1, 1.05]))})
+        self.assertEqual(st["Ф1 пик паники (ранний)"], "off")
+
+    def test_old_wave_peak_outside_window(self):
+        """Пик 1.40 был 10 сессий назад (прошлая волна) — не считается пиком текущей волны."""
+        tail = curve_tail([1.4] + [1.2] * 9)
+        st, _, _ = self.run_regime({"^VIX9D": series(24, tail)})
+        self.assertNotEqual(st["Ф1 пик паники (ранний)"], "on")
+
+    def test_phase1_end_confirmed(self):
+        """Кривая 0.95, GLD 3 сессии без нового минимума, SPY и RSP в плюсе → 3/3, «Фаза 1 закончилась»."""
+        gld = series(330, [310, 305, 300, 304, 306, 308])
+        st, out, _ = self.run_regime({
+            "^VIX9D": series(24, curve_tail([1.3, 1.1, 0.95])), "GLD": gld,
+            "SPY": series(700, [690, 695, 700, 705]), "RSP": series(209, [207, 208, 209, 210])})
+        for k in ("кривая VIX < 1.0", "GLD перестал падать", "RSP и SPY растут вместе (3 дн.)"):
+            self.assertEqual(st[f"Ф1 конец · {k}"], "on", k)
+        self.assertIn("Фаза 1 закончилась → ждём Ф2 3/3", out)
+
+    def test_spy_up_alone_is_not_broad_rally(self):
+        """SPY в плюсе, а RSP падает (отскок только мегакапов) → не 🟢, условие «вместе» не выполнено."""
+        st, _, _ = self.run_regime({"SPY": series(700, [690, 695, 700, 705]),
+                                    "RSP": series(212, [211, 210, 209, 208])})
+        self.assertEqual(st["Ф1 конец · RSP и SPY растут вместе (3 дн.)"], "wait")
+
+    def test_phase1_end_does_not_need_panic_peak(self):
+        """Счётчик конца Ф1 не включает лампу «пик паники» (разные префиксы)."""
+        st, out, _ = self.run_regime({"^VIX9D": series(19)})
+        self.assertEqual(st["Ф1 конец · кривая VIX < 1.0"], "on")
+        self.assertIn("признаков конца 1/3", out)
+
+
+class TestPhase2(Base):
+    def test_path_2000(self):
+        """Равные веса и стоимость обгоняют за 10 дней → путь 2000 2/2."""
+        st, out, _ = self.run_regime({
+            "SPY": series(760, [700] * 3), "RSP": series(212, [210] * 3),
+            "IWF": series(115, [103] * 3), "IWD": series(252, [250] * 3)})
+        self.assertEqual(st["Ф2·2000 · RSP сильнее SPY (10 дн.)"], "on")
+        self.assertEqual(st["Ф2·2000 · стоимость IWD сильнее роста IWF (10 дн.)"], "on")
+        self.assertIn("путь 2000 2/2", out)
+
+    def test_leaders_lead_again(self):
+        """Лидеры снова ведут (SPY и IWF обгоняют) → лампы пути 2000 красные."""
+        st, out, _ = self.run_regime({
+            "SPY": series(650, [700] * 3), "RSP": series(209, [210] * 3),
+            "IWF": series(90, [103] * 3), "IWD": series(249, [250] * 3)})
+        self.assertEqual(st["Ф2·2000 · RSP сильнее SPY (10 дн.)"], "off")
+        self.assertEqual(st["Ф2·2000 · стоимость IWD сильнее роста IWF (10 дн.)"], "off")
+        self.assertIn("путь 2000 0/2", out)
+
+    def test_capex_holds(self):
+        """SMH обгоняет SPY и ANT выше IPO $83 → «капекс держится 2/2»."""
+        st, out, _ = self.run_regime({"SMH": series(380, [410] * 3), "ANT": series(90)})
+        self.assertEqual(st["SMH сильнее SPY (10 дн.)"], "on")
+        self.assertIn("капекс держится 2/2", out)
+
+    def test_branch_2007_credit_tail(self):
+        """HYG ниже годового минимума 75.5 и BIZD −12% от 60д-максимума → 2007 растяжек 2/2."""
+        st, out, _ = self.run_regime({"HYG": series(77, [75.2]), "BIZD": series(12, [10.5])})
+        self.assertEqual(st["Ф2·2007 · HYG над годовым минимумом"], "off")
+        self.assertEqual(st["Ф2·2007 · BIZD/KRE просадка от 60д-макс."], "off")
+        self.assertIn("2007 растяжек сработало 2/2", out)
+
+    def test_branch_2007_yellow_is_not_fired(self):
+        """Жёлтая лампа (BIZD −8%) не считается сработавшей растяжкой — регресс бага 20.11."""
+        st, out, _ = self.run_regime({"BIZD": series(12, [11.04])})
+        self.assertEqual(st["Ф2·2007 · BIZD/KRE просадка от 60д-макс."], "wait")
+        self.assertIn("2007 растяжек сработало 0/2", out)
+
+
+class TestTracksAndChanges(Base):
+    def test_financial_track_has_new_lamps(self):
+        st, out, rows = self.run_regime()
+        self.assertIn("BIZD · частный кредит", st)
+        self.assertIn("GLD · делевередж", st)
+        self.assertEqual(sum(r["track"] == mr.FIN for r in rows), 9)
+        self.assertEqual(sum(r["track"] == mr.HYP for r in rows), 8)
+        self.assertTrue(all(r["regime"] for r in rows))
+
+    def test_gld_deleverage_red_below_20d_low(self):
+        st, _, _ = self.run_regime({"GLD": series(330, [300])})
+        self.assertEqual(st["GLD · делевередж"], "off")
+
+    def test_risk_off_regime(self):
+        """≥3 красных в треке → RISK-OFF."""
+        _, out, _ = self.run_regime({"^GSPC": series(7000), "^VIX": series(35), "^VIX9D": series(24.2)})
+        self.assertIn(f"{mr.FIN}: RISK-OFF", out)
+
+    def test_changed_on_color_flip(self):
+        """Прошлый прогон: пик паники 🔴 → сейчас 🟢 → строка CHANGED с этой лампой."""
+        state = {"regimes": {}, "lights": {"Ф1 пик паники (ранний)": "off"}, "warned": []}
+        _, out, _ = self.run_regime({"^VIX9D": series(24, curve_tail([1.3, 1.4, 1.3, 1.22]))}, state=state)
+        self.assertIn("CHANGED: Ф1 пик паники (ранний) 🔴 → 🟢", out)
+
+    def test_no_changed_for_new_lamp(self):
+        """Лампы, которой не было в прошлом состоянии, не порождают CHANGED (первый прогон после деплоя)."""
+        state = {"regimes": {}, "lights": {"VIX": "off"}, "warned": sorted(
+            f"{d}|{k}" for d, _ in mr.EVENTS for k in ("5d", "day"))}
+        _, out, _ = self.run_regime({"^VIX": series(35)}, state=state)
+        self.assertNotIn("CHANGED", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
