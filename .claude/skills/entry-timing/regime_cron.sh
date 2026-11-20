@@ -1,0 +1,18 @@
+#!/bin/bash
+# Серверный запуск (157.22.150.88, cron каждые 30 мин): сам отсекает время вне сессии США по ET —
+# переход на летнее время не требует правки cron.
+dow=$(TZ=America/New_York date +%u); hm=$(TZ=America/New_York date +%H%M)
+(( dow > 5 || 10#$hm < 930 || 10#$hm > 1605 )) && exit 0
+cd /opt/invest-regime || exit 1
+[ -f .env ] && set -a && . ./.env && set +a
+echo "=== $(date -u '+%F %H:%M UTC')"
+out=$(timeout 300 venv/bin/python market_regime.py --json /opt/invest-regime/regime.json 2>&1); rc=$?
+echo "$out" | grep -v -i crumb
+# Проверка не прошла (скрипт упал/завис) — отдельный пуш, иначе тишина неотличима от «без смен».
+if (( rc != 0 )) && [ -n "$TG_BOT_TOKEN" ] && [ -n "$TG_CHAT_ID" ]; then
+  err=$(echo "$out" | grep -v -i crumb | tail -n 3)
+  curl -s -o /dev/null -w "TG-alert: HTTP %{http_code}\n" "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
+    --data-urlencode "chat_id=${TG_CHAT_ID}" \
+    --data-urlencode "text=⚠ Режим рынка $(TZ=America/New_York date +%H:%M) ET — проверка НЕ прошла (код ${rc})
+${err}"
+fi

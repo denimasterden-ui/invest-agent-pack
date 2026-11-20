@@ -1,0 +1,255 @@
+"""Пульт разворота: светофор по двум трекам (финусловия и ИИ) + сигнал, если что-то сменило цвет.
+
+Запуск:  "$INVEST_PY" .claude/skills/entry-timing/market_regime.py [--json PATH]
+Состояние прошлого прогона — ~/.cache/invest-regime/state.json.
+Строки "CHANGED:" в выводе = лампа, режим трека или событие календаря.
+--json PATH пишет {rows, meta} для панели «Пульт разворота» на claude.ai.
+"""
+import json
+import os
+import sys
+import urllib.parse
+import urllib.request
+from datetime import date, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import yfinance as yf
+
+ET = ZoneInfo("America/New_York")
+
+# Именованные уровни из разбора 18.11.2026 — пересматривать при смене структуры.
+LEVELS = {
+    "spx_low": 7285.8,      # минимум 18.11 (ретест 5.11)
+    "spx_up": 7515.6,       # максимум 16.11
+    "ndx_low": 26580.9,     # минимум 17.11
+    "sox_low": 8997.4,      # минимум 5.11 — «высший минимум» лидеров
+    "smh_low": 445.32,      # минимум 17.11
+    "nvda_low": 148.80,     # минимум 12.11
+    "mu_low": 666.88,       # минимум 17.11
+    "dram_low": 37.05,      # минимум 17.11
+    "nbis_low": 100.80,     # минимум 18.11
+    "crwv_low": 46.63,      # минимум 18.11
+    "ant_ipo": 83.0,        # цена IPO Anthropic 18.11 — тест открытости рынка капитала для ИИ
+}
+
+# Календарь событий (дата по ET, подпись). Предупреждение: за ≤5 дней и в сам день — по разу.
+EVENTS = [
+    ("2026-11-19", "аукцион кредитов на ДЦ $500M (neocloud-финансирование)"),
+    ("2026-11-25", "PCE за октябрь + ВВП Q3 (2-я оценка), 8:30 ET / 16:30 МСК"),
+    ("2026-11-27", "короткая сессия до 13:00 ET + экспирация твоей серии 27.11"),
+    ("2026-12-04", "Nonfarm payrolls за ноябрь, 8:30 ET — последний перед FOMC"),
+    ("2026-12-08", "разлок SPCX (~798M акций)"),
+    ("2026-12-09", "FOMC: решение 14:00 ET / 22:00 МСК + dot plot (рынок ждёт +25, Уоллер за +50)"),
+    ("2026-12-10", "CPI за ноябрь, 8:30 ET + ~ORCL FQ2 (капекс FY27 $90–95B держат?) + ~TSMC продажи за ноябрь"),
+    ("2026-12-17", "отчёт MU (~, сверить дату) — за день до экспирации 18.12"),
+    ("2026-12-23", "PCE за ноябрь + ВВП Q3 (3-я оценка)"),
+    ("2027-01-15", "~TSMC Q4 + гайд 2027 по ИИ — первый жёсткий сигнал Ф2 (капекс)"),
+    ("2027-01-28", "~MSFT/META/GOOGL/AMZN Q4: капекс-гайды 2027 — развилка Ф2 гипотезы (даты сверить)"),
+]
+
+STATE = Path.home() / ".cache" / "invest-regime" / "state.json"
+JOURNAL = STATE.parent / "journal.md"   # строка на каждый прогон
+HISTORY = STATE.parent / "history.jsonl"  # все лампы с цифрами на каждый прогон — для статистики
+T = ["^GSPC", "^NDX", "^VIX", "^VIX9D", "^VIX3M", "HYG", "DX-Y.NYB", "^TNX",
+     "^SOX", "SMH", "SPY", "NVDA", "MU", "DRAM", "NBIS", "CRWV", "ANT",
+     "BIZD", "GLD", "RSP", "IWD", "IWF", "KRE"]
+FIN, AI, HYP = "Финусловия", "ИИ-трек", "Гипотеза"
+# Гипотеза 20.11.2026 «двухфазный разбор капекса»: Ф1 — принудительный делевередж переполненных
+# трейдов (ИИ + золото) до ~середины декабря, кончается отскоком лидеров; Ф2 (янв–апр 2027) решают
+# капекс-гайды гиперскейлеров на 2027: путь 2000 (ротация в стоимость) / капекс держится / 2007 (кредит).
+HYG_YEAR_LOW = 75.5   # годовой минимум HYG — растяжка ветки 2007
+
+
+def lamp(track, name, value, fmt, green_dir, green_at, red_if, rule):
+    """green_dir: 'above' — зелёный выше green_at, 'below' — ниже."""
+    green = value > green_at if green_dir == "above" else value < green_at
+    status = "on" if green else "off" if red_if else "wait"
+    to_green = 0.0 if green else round((green_at / value - 1) * 100, 2)
+    return {"track": track, "name": name, "value": round(value, 4), "shown": fmt.format(value),
+            "status": status, "green_at": round(green_at, 4), "to_green_pct": to_green, "gap_unit": "%", "rule": rule}
+
+
+def check(name, value, shown, ok, bad, rule):
+    """Лампа гипотезы: 🟢 условие выполнено, 🔴 противоположное, 🟡 между."""
+    return {"track": HYP, "name": name, "value": round(value, 4), "shown": shown,
+            "status": "on" if ok else "off" if bad else "wait", "green_at": 0, "to_green_pct": 0.0,
+            "gap_unit": "", "rule": rule}
+
+
+def main():
+    d = {t: yf.Ticker(t).history(period="1y").dropna(subset=["Close"]) for t in T}
+    for t in T:  # свежий листинг (ANT): Yahoo отдаёт только 1d/5d
+        if d[t].empty:
+            d[t] = yf.Ticker(t).history(period="5d").dropna(subset=["Close"])
+    last = {t: float(d[t].Close.iloc[-1]) for t in T}
+    ma = lambda t, n: float(d[t].Close.rolling(n).mean().iloc[-1])
+    lo20 = lambda t: float(d[t].Low.iloc[-21:-1].min())   # минимум 20 дней без сегодня
+    hi20 = lambda t: float(d[t].High.iloc[-21:-1].max())
+    r10 = lambda t: last[t] / float(d[t].Close.iloc[-11]) - 1
+    L = LEVELS
+
+    v9v3 = last["^VIX9D"] / last["^VIX3M"]
+    rel = (r10("SMH") - r10("SPY")) * 100
+    rows = [
+        lamp(FIN, "S&P 500", last["^GSPC"], "{:,.0f}", "above", L["spx_up"], last["^GSPC"] < L["spx_low"],
+             f"🟢 выше {L['spx_up']:,.0f} (макс. 16.11) · 🔴 ниже {L['spx_low']:,.0f} (мин. 18.11)"),
+        lamp(FIN, "NDX", last["^NDX"], "{:,.0f}", "above", ma("^NDX", 200), last["^NDX"] < L["ndx_low"],
+             f"🟢 выше 200д · 🔴 ниже {L['ndx_low']:,.0f} (мин. 17.11)"),
+        lamp(FIN, "VIX", last["^VIX"], "{:.1f}", "below", 20, last["^VIX"] > 28, "🟢 ниже 20 · 🔴 выше 28"),
+        lamp(FIN, "Кривая VIX 9д/3м", v9v3, "{:.2f}", "below", 0.95, v9v3 > 1.10,
+             "🟢 ниже 0.95 (норма) · 🔴 выше 1.10 (паника)"),
+        lamp(FIN, "HYG · кредит", last["HYG"], "{:.2f}", "above", ma("HYG", 50), last["HYG"] < lo20("HYG"),
+             f"🟢 выше 50д · 🔴 ниже 20д-минимума {lo20('HYG'):.2f}"),
+        lamp(FIN, "Доллар DXY", last["DX-Y.NYB"], "{:.2f}", "below", ma("DX-Y.NYB", 50),
+             last["DX-Y.NYB"] > hi20("DX-Y.NYB"), f"🟢 ниже 50д · 🔴 выше 20д-максимума {hi20('DX-Y.NYB'):.2f}"),
+        lamp(FIN, "10-летние UST", last["^TNX"], "{:.2f}%", "below", 4.90, last["^TNX"] > 5.15,
+             "🟢 ниже 4.90% · 🔴 выше 5.15%"),
+        lamp(FIN, "BIZD · частный кредит", last["BIZD"], "{:.2f}", "above", ma("BIZD", 50),
+             last["BIZD"] < lo20("BIZD"), f"🟢 выше 50д · 🔴 ниже 20д-минимума {lo20('BIZD'):.2f}"),
+        lamp(FIN, "GLD · делевередж", last["GLD"], "${:.2f}", "above", ma("GLD", 20), last["GLD"] < lo20("GLD"),
+             f"🟢 выше 20д (распродажа выигрышей кончилась) · 🔴 ниже 20д-минимума {lo20('GLD'):.2f}"),
+        lamp(AI, "SOX · лидеры", last["^SOX"], "{:,.0f}", "above", ma("^SOX", 50), last["^SOX"] < L["sox_low"],
+             f"🟢 выше 50д · 🔴 ниже {L['sox_low']:,.0f} (высший минимум 5.11)"),
+        lamp(AI, "SMH", last["SMH"], "${:.2f}", "above", ma("SMH", 20), last["SMH"] < L["smh_low"],
+             f"🟢 выше 20д · 🔴 ниже ${L['smh_low']}"),
+        {**lamp(AI, "SMH сильнее SPY (10 дн.)", rel + 100, "", "above", 100, rel < -5,
+                "🟢 SMH обгоняет рынок · 🔴 отстаёт больше чем на 5 п.п."),
+         "value": round(rel, 2), "green_at": 0, "gap_unit": "п.п.", "shown": f"{rel:+.1f} п.п.", "to_green_pct": 0.0 if rel > 0 else round(-rel, 2)},
+        lamp(AI, "NVDA", last["NVDA"], "${:.2f}", "above", ma("NVDA", 20), last["NVDA"] < L["nvda_low"],
+             f"🟢 выше 20д · 🔴 ниже ${L['nvda_low']} (мин. 12.11)"),
+        lamp(AI, "MU", last["MU"], "${:.2f}", "above", ma("MU", 20), last["MU"] < L["mu_low"],
+             f"🟢 выше 20д · 🔴 ниже ${L['mu_low']}"),
+        lamp(AI, "DRAM", last["DRAM"], "${:.2f}", "above", ma("DRAM", 20), last["DRAM"] < L["dram_low"],
+             f"🟢 выше 20д · 🔴 ниже ${L['dram_low']}"),
+        lamp(AI, "NBIS", last["NBIS"], "${:.2f}", "above", ma("NBIS", 20), last["NBIS"] < L["nbis_low"],
+             f"🟢 выше 20д · 🔴 ниже ${L['nbis_low']}"),
+        lamp(AI, "CRWV", last["CRWV"], "${:.2f}", "above", ma("CRWV", 20), last["CRWV"] < L["crwv_low"],
+             f"🟢 выше 20д · 🔴 ниже ${L['crwv_low']}"),
+        lamp(AI, "ANT против IPO", last["ANT"], "${:.2f}", "above", L["ant_ipo"], last["ANT"] < L["ant_ipo"],
+             f"🟢 выше цены IPO ${L['ant_ipo']:.0f} — рынок капитала для ИИ открыт · 🔴 ниже — аппетит насыщен"),
+    ]
+    r3 = lambda t: last[t] / float(d[t].Close.iloc[-4]) - 1
+    relp = lambda a, b: (r10(a) - r10(b)) * 100
+    dd60 = lambda t: (last[t] / float(d[t].Close.iloc[-60:].max()) - 1) * 100
+    gld_low_new = float(d["GLD"].Low.iloc[-3:].min()) <= float(d["GLD"].Low.iloc[-13:-3].min())
+    rsp, iwd, bk = relp("RSP", "SPY"), relp("IWD", "IWF"), min(dd60("BIZD"), dd60("KRE"))
+    # Пик паники (опережающий): кривая VIX в этой волне (7 сессий) была ≥1.30 и откатилась на ≥0.15.
+    # Бэктест 2018–2026 (12 сигналов): SMH +20д медиана +6.6%, в плюсе 83%, на ~5 сессий раньше «кривая <1.0».
+    # Мягкий вариант (≥1.10/−0.10 + капит-день/разворот VIX) — медиана −0.5%, отброшен; капит-день — справкой.
+    curve = (d["^VIX9D"].Close / d["^VIX3M"].Close).dropna()
+    cmax = max(float(curve.iloc[-7:].max()), v9v3)
+    deep, rolled = cmax >= 1.30, cmax >= 1.30 and v9v3 <= cmax - 0.15
+    sm, vx = d["SMH"], d["^VIX"]
+    capit = any(sm.Volume.iloc[i] > 2 * sm.Volume.iloc[i - 20:i].mean() and sm.Close.iloc[i] / sm.Close.iloc[i - 1] - 1 <= -0.03
+                for i in range(-3, 0))
+    vrev = any(vx.High.iloc[i] >= vx.High.iloc[i - 20:i].max() and vx.Close.iloc[i] < vx.Open.iloc[i] for i in range(-3, 0))
+    rows += [
+        check("Ф1 пик паники (ранний)", v9v3, f"кривая {v9v3:.2f}, макс. волны {cmax:.2f}"
+              f"{' · капит-день SMH' if capit else ''}{' · разворот VIX' if vrev else ''}",
+              rolled, not deep, "🟢 пик волны ≥1.30 и откат ≥0.15 · 🟡 пик ≥1.30, отката ещё нет · "
+              "🔴 паника не дошла до 1.30 (слабые пики дают слабые отскоки)"),
+        check("Ф1 конец · кривая VIX < 1.0", v9v3, f"{v9v3:.2f}", v9v3 < 1.0, v9v3 > 1.10,
+              "🟢 ниже 1.0 — паника ушла из ближних сроков · 🔴 выше 1.10"),
+        check("Ф1 конец · GLD перестал падать", last["GLD"], f"${last['GLD']:.2f}", not gld_low_new, gld_low_new,
+              "🟢 3 сессии без нового 10д-минимума · 🔴 новый минимум — ликвидация идёт"),
+        check("Ф1 конец · RSP и SPY растут вместе (3 дн.)", r3("SPY") * 100, f"SPY {r3('SPY'):+.1%} RSP {r3('RSP'):+.1%}",
+              r3("SPY") > 0 and r3("RSP") > 0, r3("SPY") < 0 and r3("RSP") < 0, "🟢 оба в плюсе · 🔴 оба в минусе"),
+        check("Ф2·2000 · RSP сильнее SPY (10 дн.)", rsp, f"{rsp:+.1f} п.п.", rsp > 1, rsp < -1,
+              "🟢 равные веса обгоняют (ротация) >1 п.п. · 🔴 лидеры снова ведут"),
+        check("Ф2·2000 · стоимость IWD сильнее роста IWF (10 дн.)", iwd, f"{iwd:+.1f} п.п.", iwd > 1, iwd < -1,
+              "🟢 стоимость обгоняет >1 п.п. · 🔴 рост обгоняет"),
+        check("Ф2·2007 · HYG над годовым минимумом", last["HYG"], f"{last['HYG']:.2f}", last["HYG"] > HYG_YEAR_LOW + 0.5,
+              last["HYG"] < HYG_YEAR_LOW, f"🟢 выше {HYG_YEAR_LOW + 0.5} · 🔴 ниже {HYG_YEAR_LOW} — кредитный хвост"),
+        check("Ф2·2007 · BIZD/KRE просадка от 60д-макс.", bk, f"{bk:.1f}%", bk > -5, bk < -10,
+              "🟢 мельче −5% · 🔴 глубже −10% — частный кредит/банки ломаются"),
+    ]
+    by = {r["name"]: r["status"] for r in rows}
+    n_on = lambda pfx, st="on": sum(s == st for k, s in by.items() if k.startswith(pfx))
+    capex = (by["SMH сильнее SPY (10 дн.)"] == "on") + (by["ANT против IPO"] == "on")
+    p1 = n_on("Ф1 конец")
+    hyp = (f"{'Фаза 1 закончилась → ждём Ф2' if p1 == 3 else 'Фаза 1 (делевередж), признаков конца'} {p1}/3"
+           f", пик паники {'ДА' if by['Ф1 пик паники (ранний)'] == 'on' else 'нет'}"
+           f" · Ф2: путь 2000 {n_on('Ф2·2000')}/2, капекс держится {capex}/2 (SMH>SPY, ANT>IPO; гайды — вручную),"
+           f" 2007 растяжек сработало {n_on('Ф2·2007', 'off')}/2")
+
+    def regime(track):
+        rs = [r for r in rows if r["track"] == track]
+        on, off = sum(r["status"] == "on" for r in rs), sum(r["status"] == "off" for r in rs)
+        return "RISK-OFF" if off >= 3 else "RISK-ON" if on >= len(rs) - 2 else "НЕЙТРАЛЬ"
+
+    regimes = {FIN: regime(FIN), AI: regime(AI)}
+    icon = {"off": "🔴", "wait": "🟡", "on": "🟢"}
+    now_et = datetime.now(ET)
+    for track in (FIN, AI):
+        rs = [r for r in rows if r["track"] == track]
+        print(f"{track}: {regimes[track]} — включилось {sum(r['status'] == 'on' for r in rs)}/{len(rs)}")
+        for r in rs:
+            gap = "" if r["status"] == "on" else f" | до 🟢 {r['to_green_pct']:+.1f}%"
+            print(f"  {icon[r['status']]} {r['name']}: {r['shown']}{gap}")
+    print(f"{HYP}: {hyp}")
+    for r in rows:
+        if r["track"] == HYP:
+            print(f"  {icon[r['status']]} {r['name']}: {r['shown']}")
+
+    changed = []
+    prev = json.loads(STATE.read_text()) if STATE.exists() else {}
+    warned = set(prev.get("warned", []))
+    for ds, label in EVENTS:
+        days = (date.fromisoformat(ds) - now_et.date()).days
+        if 0 <= days <= 7:
+            print(f"  📅 {ds} (через {days} дн.): {label}")
+        for key, hit in ((f"{ds}|5d", 1 <= days <= 5), (f"{ds}|day", days == 0)):
+            if hit and key not in warned:
+                changed.append(f"событие {'СЕГОДНЯ' if days == 0 else f'через {days} дн.'} — {label}")
+                warned.add(key)
+    lights = {r["name"]: r["status"] for r in rows}
+    for track, reg in regimes.items():
+        if prev.get("regimes", {}).get(track) not in (None, reg):
+            changed.append(f"{track} {prev['regimes'][track]} → {reg}")
+    for name, st in lights.items():
+        if prev.get("lights", {}).get(name) not in (None, st):
+            old = prev["lights"][name]
+            changed.append(f"{name} {icon.get(old, old)} → {icon[st]}")
+    for c in changed:
+        print(f"CHANGED: {c}")
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps({"regimes": regimes, "lights": lights, "warned": sorted(warned),
+                                 "ts": now_et.isoformat()}, ensure_ascii=False))
+    counts = " | ".join(f"{t} {regimes[t]} {sum(r['status'] == 'on' for r in rows if r['track'] == t)}/"
+                        f"{sum(r['track'] == t for r in rows)}" for t in (FIN, AI)) + f"\n{HYP}: {hyp}"
+    with JOURNAL.open("a") as f:
+        f.write(f"- {now_et:%Y-%m-%d %H:%M} ET | {counts}" + "".join(f"\n  - {c}" for c in changed) + "\n")
+    with HISTORY.open("a") as f:
+        f.write(json.dumps({"ts": now_et.isoformat(timespec="minutes"), "regimes": regimes, "changed": changed,
+                            "lamps": {r["name"]: {"value": r["value"], "status": r["status"]} for r in rows}},
+                           ensure_ascii=False) + "\n")
+    # Пуш в Telegram при смене цвета — только если заданы TG_BOT_TOKEN и TG_CHAT_ID (на сервере).
+    token, chat = os.environ.get("TG_BOT_TOKEN"), os.environ.get("TG_CHAT_ID")
+    if token and chat:
+        if changed:
+            text = f"🔔 Режим рынка {now_et:%H:%M} ET — смены\n{counts}\n" + "\n".join(f"• {c}" for c in changed)
+        else:
+            text = f"✓ Режим рынка {now_et:%H:%M} ET — без смен\n{counts}"
+        try:
+            urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage",
+                                   urllib.parse.urlencode({"chat_id": chat, "text": text,
+                                                           "disable_notification": "false" if changed else "true"}).encode(),
+                                   timeout=15)
+            print(f"TG: отправлено ({len(changed)} смен)")
+        except Exception as e:
+            print(f"TG: ошибка {type(e).__name__} {getattr(e, 'code', '')}")
+
+    if "--json" in sys.argv:
+        stamp = now_et.strftime("%Y-%m-%d %H:%M ET")
+        for r in rows:
+            r["regime"] = regimes.get(r["track"], hyp)
+            r["as_of"] = stamp
+        meta = [{"label": "Данные", "value": f"yfinance, {stamp}; дневные свечи + последняя цена"},
+                {"label": "market_regime.py", "value": Path(__file__).read_text(), "type": "code", "lang": "python"}]
+        Path(sys.argv[sys.argv.index("--json") + 1]).write_text(
+            json.dumps({"rows": rows, "meta": meta}, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
