@@ -29,8 +29,9 @@ def series(base, tail=()):
     return [base] * (N - len(tail)) + list(tail)
 
 
-def ohlc(closes, volume=None, highs=None, opens=None):
-    idx = pd.date_range("2025-11-01", periods=len(closes), freq="B")
+def ohlc(closes, volume=None, highs=None, opens=None, end=None):
+    idx = (pd.date_range(end=end, periods=len(closes), freq="D") if end
+           else pd.date_range("2025-11-01", periods=len(closes), freq="B"))
     return pd.DataFrame({"Open": opens or closes, "High": highs or closes, "Low": closes, "Close": closes,
                          "Volume": volume or [1e6] * len(closes)}, index=idx)
 
@@ -41,11 +42,12 @@ def curve_tail(values):
 
 
 class Base(unittest.TestCase):
-    def run_regime(self, overrides=None, state=None, capex=None):
+    def run_regime(self, overrides=None, state=None, capex=None, today=False, closed=False):
         """overrides: {тикер: DataFrame или список close}. Возвращает (статусы по имени, stdout, rows)."""
-        frames = {t: ohlc(series(v)) for t, v in BASE.items()}
+        end = pd.Timestamp(mr.datetime.now(mr.ET).date()) if today else None   # последний бар = сегодня
+        frames = {t: ohlc(series(v), end=end) for t, v in BASE.items()}
         for t, v in (overrides or {}).items():
-            frames[t] = v if isinstance(v, pd.DataFrame) else ohlc(v)
+            frames[t] = v if isinstance(v, pd.DataFrame) else ohlc(v, end=end)
 
         class FakeTicker:
             def __init__(self, t):
@@ -67,6 +69,7 @@ class Base(unittest.TestCase):
                 mock.patch.object(mr, "JOURNAL", tmp / "journal.md"), \
                 mock.patch.object(mr, "HISTORY", tmp / "history.jsonl"), \
                 mock.patch.object(mr, "CAPEX_FILE", capex_file), \
+                mock.patch.object(mr, "session_closed", lambda: closed), \
                 mock.patch.object(sys, "argv", ["market_regime.py", "--json", str(out_json)]), \
                 mock.patch.dict("os.environ", {}, clear=False) as env, redirect_stdout(buf):
             env.pop("TG_BOT_TOKEN", None)
@@ -103,6 +106,28 @@ class TestPhase1(Base):
         st, out, _ = self.run_regime({"^VIX9D": series(24, curve_tail([1.3, 1.4, 1.3, 1.22]))})
         self.assertEqual(st["Ф1 пик паники (ранний)"], "on")
         self.assertIn("пик паники ДА", out)
+
+    def test_intraday_rollover_is_only_provisional(self):
+        """Сессия идёт: по закрытиям пик 1.40, вчера 1.38; внутри дня 1.20 → 🟡 + «предварительно 🟢» (мигание 23.11)."""
+        tail = curve_tail([1.3, 1.4, 1.38, 1.2])
+        st, _, rows = self.run_regime({"^VIX9D": series(24, tail)}, today=True, closed=False)
+        self.assertEqual(st["Ф1 пик паники (ранний)"], "wait")
+        shown = next(r for r in rows if r["name"] == "Ф1 пик паники (ранний)")["shown"]
+        self.assertIn("по закрытию 1.38", shown)
+        self.assertIn("предварительно 🟢", shown)
+
+    def test_rollover_confirmed_after_close(self):
+        """Тот же день после 16:30 ET — сегодняшний бар окончательный → 🟢."""
+        tail = curve_tail([1.3, 1.4, 1.38, 1.2])
+        st, _, rows = self.run_regime({"^VIX9D": series(24, tail)}, today=True, closed=True)
+        self.assertEqual(st["Ф1 пик паники (ранний)"], "on")
+        self.assertNotIn("внутри дня", next(r for r in rows if r["name"] == "Ф1 пик паники (ранний)")["shown"])
+
+    def test_intraday_flicker_back_keeps_confirmed_green(self):
+        """Вчера по закрытию уже 🟢 (1.40 → 1.20); сегодня внутри дня 1.28 — цвет держится по закрытию."""
+        tail = curve_tail([1.3, 1.4, 1.2, 1.28])
+        st, _, _ = self.run_regime({"^VIX9D": series(24, tail)}, today=True, closed=False)
+        self.assertEqual(st["Ф1 пик паники (ранний)"], "on")
 
     def test_weak_panic_does_not_signal(self):
         """Слабая волна (пик 1.25, откат к 1.05) — по бэктесту даёт слабый отскок → 🔴."""

@@ -2,7 +2,7 @@
 # Серверный запуск (157.22.150.88, cron каждые 30 мин): сам отсекает время вне сессии США по ET —
 # переход на летнее время не требует правки cron.
 dow=$(TZ=America/New_York date +%u); hm=$(TZ=America/New_York date +%H%M)
-(( dow > 5 || 10#$hm < 930 || 10#$hm > 1605 )) && exit 0
+(( dow > 5 || 10#$hm < 930 || 10#$hm > 1640 )) && exit 0
 cd /opt/invest-regime || exit 1
 [ -f .env ] && set -a && . ./.env && set +a
 echo "=== $(date -u '+%F %H:%M UTC')"

@@ -81,6 +81,12 @@ def check(name, value, shown, ok, bad, rule):
             "gap_unit": "", "rule": rule}
 
 
+def session_closed():
+    """Дневной бар окончательный: выходной или после 16:30 ET (VIX-индексы закрываются в 16:15 + задержка Yahoo)."""
+    now = datetime.now(ET)
+    return now.weekday() >= 5 or now.hour * 60 + now.minute >= 16 * 60 + 30
+
+
 def capex_rows():
     """Лампы «Ф2·гайд · TICKER» из capex_signals.json; нет файла — нет ламп."""
     if not CAPEX_FILE.exists():
@@ -169,17 +175,24 @@ def main():
     # Пик паники (опережающий): кривая VIX в этой волне (7 сессий) была ≥1.30 и откатилась на ≥0.15.
     # Бэктест 2018–2026 (12 сигналов): SMH +20д медиана +6.6%, в плюсе 83%, на ~5 сессий раньше «кривая <1.0».
     # Мягкий вариант (≥1.10/−0.10 + капит-день/разворот VIX) — медиана −0.5%, отброшен; капит-день — справкой.
+    # Цвет — только по закрытиям (как в бэктесте): пока сессия не закрыта, сегодняшний бар — «предварительно».
+    # 23.11 внутри дня лампа мигнула 🟢 (9:50) → 🟡 (10:09) — отсюда правило.
     curve = (d["^VIX9D"].Close / d["^VIX3M"].Close).dropna()
-    cmax = max(float(curve.iloc[-7:].max()), v9v3)
-    deep, rolled = cmax >= 1.30, cmax >= 1.30 and v9v3 <= cmax - 0.15
+    live_max = max(float(curve.iloc[-7:].max()), v9v3)
+    live_rolled = live_max >= 1.30 and v9v3 <= live_max - 0.15
+    done = curve if session_closed() else curve[curve.index.date < datetime.now(ET).date()]
+    c_last, cmax = float(done.iloc[-1]), float(done.iloc[-7:].max())
+    deep, rolled = cmax >= 1.30, cmax >= 1.30 and c_last <= cmax - 0.15
+    intraday = "" if len(done) == len(curve) else (
+        f" · внутри дня {v9v3:.2f}" + (" — предварительно 🟢, цвет по закрытию" if live_rolled and not rolled else ""))
     sm, vx = d["SMH"], d["^VIX"]
     capit = any(sm.Volume.iloc[i] > 2 * sm.Volume.iloc[i - 20:i].mean() and sm.Close.iloc[i] / sm.Close.iloc[i - 1] - 1 <= -0.03
                 for i in range(-3, 0))
     vrev = any(vx.High.iloc[i] >= vx.High.iloc[i - 20:i].max() and vx.Close.iloc[i] < vx.Open.iloc[i] for i in range(-3, 0))
     rows += [
-        check("Ф1 пик паники (ранний)", v9v3, f"кривая {v9v3:.2f}, макс. волны {cmax:.2f}"
+        check("Ф1 пик паники (ранний)", c_last, f"по закрытию {c_last:.2f}, макс. волны {cmax:.2f}{intraday}"
               f"{' · капит-день SMH' if capit else ''}{' · разворот VIX' if vrev else ''}",
-              rolled, not deep, "🟢 пик волны ≥1.30 и откат ≥0.15 · 🟡 пик ≥1.30, отката ещё нет · "
+              rolled, not deep, "По закрытиям: 🟢 пик волны ≥1.30 и откат ≥0.15 · 🟡 пик ≥1.30, отката ещё нет · "
               "🔴 паника не дошла до 1.30 (слабые пики дают слабые отскоки)"),
         check("Ф1 конец · кривая VIX < 1.0", v9v3, f"{v9v3:.2f}", v9v3 < 1.0, v9v3 > 1.10,
               "🟢 ниже 1.0 — паника ушла из ближних сроков · 🔴 выше 1.10"),

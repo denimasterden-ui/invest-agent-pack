@@ -2,7 +2,7 @@
 # Обёртка для задачи market-regime-30m: одна команда = одно allow-правило, без запросов разрешения.
 # Вне основной сессии США печатает «рынок закрыт» и выходит.
 dow=$(TZ=America/New_York date +%u); hm=$(TZ=America/New_York date +%H%M)
-if (( dow > 5 || 10#$hm < 930 || 10#$hm > 1605 )); then
+if (( dow > 5 || 10#$hm < 930 || 10#$hm > 1640 )); then
   echo "рынок закрыт ($(TZ=America/New_York date '+%a %H:%M ET'))"; exit 0
 fi
 cd /Users/denis/Documents/Claude/invest-agent || exit 1
