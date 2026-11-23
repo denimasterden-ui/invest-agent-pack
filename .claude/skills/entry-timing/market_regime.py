@@ -59,6 +59,10 @@ FIN, AI, HYP = "Финусловия", "ИИ-трек", "Гипотеза"
 # трейдов (ИИ + золото) до ~середины декабря, кончается отскоком лидеров; Ф2 (янв–апр 2027) решают
 # капекс-гайды гиперскейлеров на 2027: путь 2000 (ротация в стоимость) / капекс держится / 2007 (кредит).
 HYG_YEAR_LOW = 75.5   # годовой минимум HYG — растяжка ветки 2007
+# Капекс-гайды и новости компаний — ведутся вручную после отчётов (фундаментальная половина ветки «капекс держится»).
+# status: hold = держат/растят (🟢), cut = режут (🔴), иначе ждём (🟡). Цвет — только по официальным цифрам/гайдам,
+# новости до отчёта меняют лишь подпись (тон + / − / 0). При правке — scp на сервер рядом со скриптом.
+CAPEX_FILE = Path(__file__).with_name("capex_signals.json")
 
 
 def lamp(track, name, value, fmt, green_dir, green_at, red_if, rule):
@@ -75,6 +79,23 @@ def check(name, value, shown, ok, bad, rule):
     return {"track": HYP, "name": name, "value": round(value, 4), "shown": shown,
             "status": "on" if ok else "off" if bad else "wait", "green_at": 0, "to_green_pct": 0.0,
             "gap_unit": "", "rule": rule}
+
+
+def capex_rows():
+    """Лампы «Ф2·гайд · TICKER» из capex_signals.json; нет файла — нет ламп."""
+    if not CAPEX_FILE.exists():
+        return []
+    out = []
+    for c in json.loads(CAPEX_FILE.read_text())["companies"]:
+        ev = c["next_event"]
+        shown = c.get("verdict") or f"ждём {'~' if ev.get('approx') else ''}{ev['date'][8:10]}.{ev['date'][5:7]} {ev['label']}"
+        if c.get("news"):
+            n = max(c["news"], key=lambda x: x["date"])
+            shown += f" · {n['date'][8:10]}.{n['date'][5:7]} ({n['tone']}) {n['text']}"
+        st = {"hold": "on", "cut": "off"}.get(c.get("status"), "wait")
+        out.append({"track": HYP, "name": f"Ф2·гайд · {c['ticker']}", "value": 0, "shown": shown, "status": st,
+                    "green_at": 0, "to_green_pct": 0.0, "gap_unit": "", "rule": c["what"]})
+    return out
 
 
 def main():
@@ -175,6 +196,7 @@ def main():
         check("Ф2·2007 · BIZD/KRE просадка от 60д-макс.", bk, f"{bk:.1f}%", bk > -5, bk < -10,
               "🟢 мельче −5% · 🔴 глубже −10% — частный кредит/банки ломаются"),
     ]
+    rows += capex_rows()
     if curve_stale:
         for r in rows:
             if "кривая" in r["name"].lower() or "пик паники" in r["name"]:
@@ -186,7 +208,8 @@ def main():
     hyp = (f"{'Фаза 1 закончилась → ждём Ф2' if p1 == 3 else 'Фаза 1 (делевередж), признаков конца'} {p1}/3"
            f", пик паники {'ДА' if by['Ф1 пик паники (ранний)'] == 'on' else 'нет'}"
            f" · Ф2: путь 2000 {n_on('Ф2·2000')}/2, капекс держится {capex}/2 (SMH>SPY, ANT>IPO; гайды — вручную),"
-           f" 2007 растяжек сработало {n_on('Ф2·2007', 'off')}/2")
+           f" 2007 растяжек сработало {n_on('Ф2·2007', 'off')}/2"
+           f" · гайды: держат {n_on('Ф2·гайд')}, режут {n_on('Ф2·гайд', 'off')}, ждём {n_on('Ф2·гайд', 'wait')}")
 
     def regime(track):
         rs = [r for r in rows if r["track"] == track]

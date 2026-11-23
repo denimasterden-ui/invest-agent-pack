@@ -41,7 +41,7 @@ def curve_tail(values):
 
 
 class Base(unittest.TestCase):
-    def run_regime(self, overrides=None, state=None):
+    def run_regime(self, overrides=None, state=None, capex=None):
         """overrides: {тикер: DataFrame или список close}. Возвращает (статусы по имени, stdout, rows)."""
         frames = {t: ohlc(series(v)) for t, v in BASE.items()}
         for t, v in (overrides or {}).items():
@@ -58,11 +58,15 @@ class Base(unittest.TestCase):
         if state is not None:
             (tmp / "state.json").write_text(json.dumps(state, ensure_ascii=False))
         out_json = tmp / "r.json"
+        capex_file = tmp / "capex.json"   # по умолчанию файла нет — тесты не зависят от живого capex_signals.json
+        if capex is not None:
+            capex_file.write_text(json.dumps(capex, ensure_ascii=False))
         buf = io.StringIO()
         with mock.patch.object(mr.yf, "Ticker", FakeTicker), \
                 mock.patch.object(mr, "STATE", tmp / "state.json"), \
                 mock.patch.object(mr, "JOURNAL", tmp / "journal.md"), \
                 mock.patch.object(mr, "HISTORY", tmp / "history.jsonl"), \
+                mock.patch.object(mr, "CAPEX_FILE", capex_file), \
                 mock.patch.object(sys, "argv", ["market_regime.py", "--json", str(out_json)]), \
                 mock.patch.dict("os.environ", {}, clear=False) as env, redirect_stdout(buf):
             env.pop("TG_BOT_TOKEN", None)
@@ -191,6 +195,38 @@ class TestPhase2(Base):
         st, out, _ = self.run_regime({"BIZD": series(12, [11.04])})
         self.assertEqual(st["Ф2·2007 · BIZD/KRE просадка от 60д-макс."], "wait")
         self.assertIn("2007 растяжек сработало 0/2", out)
+
+
+class TestCapexGuides(Base):
+    CAPEX = {"companies": [
+        {"ticker": "ORCL", "what": "капекс FY27 $90–95B держат?", "status": "wait",
+         "next_event": {"date": "2026-12-10", "approx": True, "label": "FQ2"},
+         "news": [{"date": "2026-11-01", "text": "старое", "tone": "0"},
+                  {"date": "2026-11-20", "text": "свежее", "tone": "+"}]},
+        {"ticker": "META", "what": "капекс 2027", "status": "cut", "verdict": "режут: 2027 ниже 2026",
+         "next_event": {"date": "2027-01-28", "label": "Q4"}},
+        {"ticker": "MSFT", "what": "капекс 2027", "status": "hold", "verdict": "держат",
+         "next_event": {"date": "2027-01-28", "label": "Q4"}}]}
+
+    def test_guide_lamps_and_summary(self):
+        st, out, rows = self.run_regime(capex=self.CAPEX)
+        self.assertEqual(st["Ф2·гайд · ORCL"], "wait")
+        self.assertEqual(st["Ф2·гайд · META"], "off")
+        self.assertEqual(st["Ф2·гайд · MSFT"], "on")
+        orcl = next(r for r in rows if r["name"] == "Ф2·гайд · ORCL")
+        self.assertIn("ждём ~10.12 FQ2", orcl["shown"])
+        self.assertIn("20.11 (+) свежее", orcl["shown"])   # последняя новость, а не первая
+        self.assertIn("гайды: держат 1, режут 1, ждём 1", out)
+
+    def test_guide_change_fires_changed(self):
+        state = {"regimes": {}, "lights": {"Ф2·гайд · META": "wait"}, "warned": sorted(
+            f"{d}|{k}" for d, _ in mr.EVENTS for k in ("5d", "day"))}
+        _, out, _ = self.run_regime(capex=self.CAPEX, state=state)
+        self.assertIn("CHANGED: Ф2·гайд · META 🟡 → 🔴", out)
+
+    def test_no_file_no_guide_lamps(self):
+        st, _, _ = self.run_regime()
+        self.assertFalse(any(k.startswith("Ф2·гайд") for k in st))
 
 
 class TestTracksAndChanges(Base):
