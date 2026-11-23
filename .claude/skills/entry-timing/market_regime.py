@@ -83,6 +83,17 @@ def main():
         if d[t].empty:
             d[t] = yf.Ticker(t).history(period="5d").dropna(subset=["Close"])
     last = {t: float(d[t].Close.iloc[-1]) for t in T}
+    # Устаревшие VIX9D/VIX3M: Yahoo (23.11) отдал VIX9D пятничным значением с сегодняшней датой → ложная кривая 1.62
+    # и ложный «пик волны». Признак: бар не сегодняшний или close == вчерашний при VIX ±5%+. Тогда кривая — по прошлому дню.
+    vix_day, vix_move = d["^VIX"].index[-1].date(), abs(last["^VIX"] / float(d["^VIX"].Close.iloc[-2]) - 1)
+    stale = lambda t: d[t].index[-1].date() != vix_day or (
+        float(d[t].Close.iloc[-1]) == float(d[t].Close.iloc[-2]) and vix_move > 0.05)
+    curve_stale = stale("^VIX9D") or stale("^VIX3M")
+    if curve_stale:
+        for t in ("^VIX9D", "^VIX3M"):
+            if d[t].index[-1].date() == vix_day:
+                d[t] = d[t].iloc[:-1]
+            last[t] = float(d[t].Close.iloc[-1])
     ma = lambda t, n: float(d[t].Close.rolling(n).mean().iloc[-1])
     lo20 = lambda t: float(d[t].Low.iloc[-21:-1].min())   # минимум 20 дней без сегодня
     hi20 = lambda t: float(d[t].High.iloc[-21:-1].max())
@@ -164,6 +175,10 @@ def main():
         check("Ф2·2007 · BIZD/KRE просадка от 60д-макс.", bk, f"{bk:.1f}%", bk > -5, bk < -10,
               "🟢 мельче −5% · 🔴 глубже −10% — частный кредит/банки ломаются"),
     ]
+    if curve_stale:
+        for r in rows:
+            if "кривая" in r["name"].lower() or "пик паники" in r["name"]:
+                r["shown"] += f" ⏸ VIX9D/3M устарели — по {d['^VIX9D'].index[-1]:%d.%m}"
     by = {r["name"]: r["status"] for r in rows}
     n_on = lambda pfx, st="on": sum(s == st for k, s in by.items() if k.startswith(pfx))
     capex = (by["SMH сильнее SPY (10 дн.)"] == "on") + (by["ANT против IPO"] == "on")

@@ -134,6 +134,26 @@ class TestPhase1(Base):
         self.assertIn("признаков конца 1/3", out)
 
 
+class TestStaleCurve(Base):
+    def test_stale_vix9d_does_not_fake_panic_peak(self):
+        """23.11: VIX9D отдан пятничным значением с сегодняшней датой, VIX3M и VIX свежие (−20%).
+        Без защиты кривая 1.62 → ложный «пик волны». С защитой — кривая по прошлому дню и пометка ⏸."""
+        _, out, rows = self.run_regime({
+            "^VIX": series(30, [36, 28.8]), "^VIX9D": series(24, [40.7, 40.7]),
+            "^VIX3M": series(20, [30.9, 25.1])})
+        r = next(r for r in rows if r["name"] == "Кривая VIX 9д/3м")
+        self.assertAlmostEqual(r["value"], 40.7 / 30.9, places=3)
+        self.assertIn("⏸", r["shown"])
+        self.assertIn("⏸", next(r for r in rows if r["name"] == "Ф1 пик паники (ранний)")["shown"])
+
+    def test_fresh_curve_has_no_stale_mark(self):
+        _, _, rows = self.run_regime({"^VIX": series(30, [36, 28.8]), "^VIX9D": series(24, [40.7, 30]),
+                                      "^VIX3M": series(20, [30.9, 25.1])})
+        r = next(r for r in rows if r["name"] == "Кривая VIX 9д/3м")
+        self.assertNotIn("⏸", r["shown"])
+        self.assertAlmostEqual(r["value"], 30 / 25.1, places=3)
+
+
 class TestPhase2(Base):
     def test_path_2000(self):
         """Равные веса и стоимость обгоняют за 10 дней → путь 2000 2/2."""
