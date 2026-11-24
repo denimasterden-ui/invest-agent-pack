@@ -229,6 +229,16 @@
      "source": "https://www.trefis.com/articles/626053/why-do-nvidia-s-customers-owe-it-81-billion/2026-11-18"
     }
    ]
+  },
+  {
+   "ticker": "AVGO",
+   "what": "Сдвиг к заказным чипам: 🟢 ИИ-выручка FQ4 ≥ гайда $21.7B и гайд FY27 ≥$115B (FY28 $230B) подтверждён или поднят · 🔴 гайд FY27/FY28 снижен или «supply» сменилось на слабый спрос · сейчас: FY26 ИИ $58B; FY27 ~$115B (под него «secured supply»), FY28 ~$230B; Anthropic 1 ГВт 2026 → 5 ГВт 2027 → 10 ГВт 2028",
+   "status": "wait",
+   "next_event": {
+    "date": "2026-12-09",
+    "approx": false,
+    "label": "FQ4 FY26 + гайд FY27"
+   }
   }
  ]
 }
