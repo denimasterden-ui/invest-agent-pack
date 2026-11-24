@@ -150,6 +150,22 @@ class TestPhase1(Base):
             self.assertEqual(st[f"Ф1 конец · {k}"], "on", k)
         self.assertIn("Фаза 1 закончилась → ждём Ф2 3/3", out)
 
+    def test_gld_shows_streak_and_last_low(self):
+        """Случай 23.11: новый минимум 320.95 вчера, сегодня выше → 🔴, но подпись «1 из 3» и дата минимума, а не «обновил»."""
+        st, _, rows = self.run_regime({"GLD": series(350, [341, 335, 320.95, 333])})
+        self.assertEqual(st["Ф1 конец · GLD перестал падать"], "off")
+        shown = next(r for r in rows if r["name"] == "Ф1 конец · GLD перестал падать")["shown"]
+        self.assertIn("1 из 3 сессий без нового 10д-минимума", shown)
+        self.assertIn("посл. новый минимум 320.95", shown)
+
+    def test_phase1_lamps_show_dates(self):
+        """Подписи несут даты баров: кривая, база 3-дневного счёта RSP/SPY, пик волны."""
+        _, _, rows = self.run_regime({"^VIX9D": series(24, curve_tail([1.3, 1.4, 1.3, 1.22]))})
+        by = {r["name"]: r["shown"] for r in rows}
+        self.assertRegex(by["Ф1 конец · кривая VIX < 1.0"], r"\(бар \d\d\.\d\d\)")
+        self.assertRegex(by["Ф1 конец · RSP и SPY растут вместе (3 дн.)"], r"^от закрытия \d\d\.\d\d: SPY")
+        self.assertRegex(by["Ф1 пик паники (ранний)"], r"макс\. волны 1\.40 \(\d\d\.\d\d\)")
+
     def test_spy_up_alone_is_not_broad_rally(self):
         """SPY в плюсе, а RSP падает (отскок только мегакапов) → не 🟢, условие «вместе» не выполнено."""
         st, _, _ = self.run_regime({"SPY": series(700, [690, 695, 700, 705]),

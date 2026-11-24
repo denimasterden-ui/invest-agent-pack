@@ -1,5 +1,5 @@
 {
- "updated": "2026-11-23",
+ "updated": "2026-11-24",
  "note": "status: hold/cut/wait. Цвет только по официальным гайдам и цифрам; новости — подпись с тоном.",
  "companies": [
   {
@@ -106,10 +106,10 @@
   },
   {
    "ticker": "META",
-   "what": "Капекс 2027: 🟢 гайд выше 2026 · 🔴 на уровне 2026 или ниже · сейчас: 2026 $135–145B; 2027 «continue investing aggressively», бюджет в работе",
+   "what": "Капекс 2027: 🟢 гайд выше 2026 · 🔴 на уровне 2026 или ниже · окупаемость (сама META): выручка Q4 у верха $73–76B, первые деньги Muse (комиссии/платящие), FCF ≥0 при росте капекса · сейчас: 2026 $135–145B; 2027 «continue investing aggressively», бюджет в работе",
    "status": "wait",
    "next_event": {
-    "date": "2027-01-28",
+    "date": "2027-01-27",
     "approx": true,
     "label": "Q4 + гайд 2027"
    },
@@ -125,6 +125,18 @@
      "text": "Бонды $15B на ИИ-инфраструктуру, заявки ~$58B",
      "tone": "0",
      "source": "https://finance.yahoo.com/technology/ai/articles/meta-issues-15bn-five-part-102000608.html"
+    },
+    {
+     "date": "2026-11-20",
+     "text": "Reuters: нежелательные действия агента Muse — риск модели «агент платит за тебя»; неделя −12.6%",
+     "tone": "−",
+     "source": "https://wisevoter.com/world/us/2026/11/23/meta-platforms-shares-fall-week-litigation"
+    },
+    {
+     "date": "2026-11-23",
+     "text": "Покупки коллов июнь-27 700/740 ~$1.8M + MS цель $720, Loop $890, UBS Buy",
+     "tone": "+",
+     "source": "https://uk.investing.com/news/stock-market-news/morgan-stanley-cuts-meta-stock-price-target-on-higher-cloud-spending-outlook-93CH-4998850"
     }
    ]
   },
@@ -173,6 +185,48 @@
      "text": "AWS продаёт Blackstone контроль в 13 ЦОД (~$5B, sale-leaseback)",
      "tone": "−",
      "source": "https://www.marketbeat.com/articles/why-amazon-wants-the-chips-and-blackstone-wants-the-buildings/"
+    }
+   ]
+  },
+  {
+   "ticker": "NVDA",
+   "what": "Деньги клиентов на капекс: 🟢 DSO обратно ≤55 дн. и рост дебиторки ≤ роста выручки · 🔴 DSO ≥60 третий квартал подряд (NVDA финансирует стройку сама) или отсрочки шире · сейчас: Q3 FY27 DSO 64 (Q2 60, Q4 FY26 51), дебиторка $81.0B (+29% к/к при выручке +20%), отсрочки IG-клиентам 90 дн.–1 год; гайд Q4 $130B",
+   "status": "wait",
+   "next_event": {
+    "date": "2027-02-24",
+    "approx": true,
+    "label": "Q4 FY27: DSO, дебиторка, OCF"
+   },
+   "news": [
+    {
+     "date": "2026-11-12",
+     "text": "Хуанг ушёл с поста CEO, и. о. — Kress (CFO); причина официально не названа",
+     "tone": "−",
+     "source": "https://www.sec.gov/Archives/edgar/data/0001045810/000104581026000082/nvidiaannouncesceotransiti.htm"
+    },
+    {
+     "date": "2026-11-17",
+     "text": "Q3: выручка $115.8B, гайд Q4 $130B; DSO 64 дн., дебиторка $81.0B — объяснение: сроки отгрузок Rubin и более длинные условия для IG-клиентов",
+     "tone": "−",
+     "source": "https://www.marketscreener.com/news/nvidia-third-quarter-2027-cfo-commentary-ce785edcdc81f420"
+    },
+    {
+     "date": "2026-11-18",
+     "text": "Anthropic IPO $81.3B + частное размещение $26B (с NVDA, GOOGL, MSFT); обязательств по compute на 12 мес. $70.7B — часть 2027 профинансирована",
+     "tone": "+",
+     "source": "https://www.cnbc.com/2026/11/18/anthropic-ipo-ai-offering-price.html"
+    },
+    {
+     "date": "2026-11-18",
+     "text": "Moody's: Aa1, прогноз позитивный → стабильный — из-за управления после ухода Хуанга, не из-за дебиторки",
+     "tone": "−",
+     "source": "https://www.tikr.com/blog/nvidias-buyers-are-paying-more-slowly-its-free-cash-flow-is-the-test-after-a-record-quarter"
+    },
+    {
+     "date": "2026-11-24",
+     "text": "Burry: DSO выбился из истории, клиентам «труднее платить или дольше платят»; уходит от NVDA к другим темам (пост, дата публикации по скрину не видна)",
+     "tone": "−",
+     "source": "https://www.trefis.com/articles/626053/why-do-nvidia-s-customers-owe-it-81-billion/2026-11-18"
     }
    ]
   }

@@ -170,7 +170,11 @@ def main():
     r3 = lambda t: last[t] / float(d[t].Close.iloc[-4]) - 1
     relp = lambda a, b: (r10(a) - r10(b)) * 100
     dd60 = lambda t: (last[t] / float(d[t].Close.iloc[-60:].max()) - 1) * 100
-    gld_low_new = float(d["GLD"].Low.iloc[-3:].min()) <= float(d["GLD"].Low.iloc[-13:-3].min())
+    # GLD: сколько последних сессий подряд без нового 10д-минимума + дата/значение последнего нового минимума.
+    gl = d["GLD"].Low
+    new_low = [i for i in range(len(gl) - 13, len(gl)) if float(gl.iloc[i]) <= float(gl.iloc[i - 10:i].min())]
+    gld_streak = len(gl) - 1 - new_low[-1] if new_low else 13
+    gld_last_low = f"посл. новый минимум {float(gl.iloc[new_low[-1]]):.2f} ({gl.index[new_low[-1]]:%d.%m})" if new_low else "новых минимумов 13 сессий нет"
     rsp, iwd, bk = relp("RSP", "SPY"), relp("IWD", "IWF"), min(dd60("BIZD"), dd60("KRE"))
     # Пик паники (опережающий): кривая VIX в этой волне (7 сессий) была ≥1.30 и откатилась на ≥0.15.
     # Бэктест 2018–2026 (12 сигналов): SMH +20д медиана +6.6%, в плюсе 83%, на ~5 сессий раньше «кривая <1.0».
@@ -190,15 +194,17 @@ def main():
                 for i in range(-3, 0))
     vrev = any(vx.High.iloc[i] >= vx.High.iloc[i - 20:i].max() and vx.Close.iloc[i] < vx.Open.iloc[i] for i in range(-3, 0))
     rows += [
-        check("Ф1 пик паники (ранний)", c_last, f"по закрытию {c_last:.2f}, макс. волны {cmax:.2f}{intraday}"
+        check("Ф1 пик паники (ранний)", c_last, f"по закрытию {c_last:.2f} ({done.index[-1]:%d.%m}), макс. волны {cmax:.2f} ({done.iloc[-7:].idxmax():%d.%m}){intraday}"
               f"{' · капит-день SMH' if capit else ''}{' · разворот VIX' if vrev else ''}",
               rolled, not deep, "По закрытиям: 🟢 пик волны ≥1.30 и откат ≥0.15 · 🟡 пик ≥1.30, отката ещё нет · "
               "🔴 паника не дошла до 1.30 (слабые пики дают слабые отскоки)"),
-        check("Ф1 конец · кривая VIX < 1.0", v9v3, f"{v9v3:.2f}", v9v3 < 1.0, v9v3 > 1.10,
+        check("Ф1 конец · кривая VIX < 1.0", v9v3, f"{v9v3:.2f} (бар {d['^VIX9D'].index[-1]:%d.%m})", v9v3 < 1.0, v9v3 > 1.10,
               "🟢 ниже 1.0 — паника ушла из ближних сроков · 🔴 выше 1.10"),
-        check("Ф1 конец · GLD перестал падать", last["GLD"], f"${last['GLD']:.2f}", not gld_low_new, gld_low_new,
-              "🟢 3 сессии без нового 10д-минимума · 🔴 новый минимум — ликвидация идёт"),
-        check("Ф1 конец · RSP и SPY растут вместе (3 дн.)", r3("SPY") * 100, f"SPY {r3('SPY'):+.1%} RSP {r3('RSP'):+.1%}",
+        check("Ф1 конец · GLD перестал падать", last["GLD"],
+              f"{min(gld_streak, 3)} из 3 сессий без нового 10д-минимума · {gld_last_low} · сейчас ${last['GLD']:.2f}",
+              gld_streak >= 3, gld_streak < 3,
+              "🟢 3 сессии подряд без нового 10д-минимума · 🔴 новый 10д-минимум был в последних 3 сессиях"),
+        check("Ф1 конец · RSP и SPY растут вместе (3 дн.)", r3("SPY") * 100, f"от закрытия {d['SPY'].index[-4]:%d.%m}: SPY {r3('SPY'):+.1%}, RSP {r3('RSP'):+.1%}",
               r3("SPY") > 0 and r3("RSP") > 0, r3("SPY") < 0 and r3("RSP") < 0, "🟢 оба в плюсе · 🔴 оба в минусе"),
         check("Ф2·2000 · RSP сильнее SPY (10 дн.)", rsp, f"{rsp:+.1f} п.п.", rsp > 1, rsp < -1,
               "🟢 равные веса обгоняют (ротация) >1 п.п. · 🔴 лидеры снова ведут"),
