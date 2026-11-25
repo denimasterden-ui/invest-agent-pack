@@ -123,6 +123,34 @@ class TestPhase1(Base):
         self.assertEqual(st["Ф1 пик паники (ранний)"], "on")
         self.assertNotIn("внутри дня", next(r for r in rows if r["name"] == "Ф1 пик паники (ранний)")["shown"])
 
+    def test_lower_peak_confirmed(self):
+        """Волна 1.40 → откат 1.20 → повтор 1.25 (<1.30) → сейчас 1.12 (−0.13 от повтора) → 🟢 пик ниже прошлого."""
+        st, _, rows = self.run_regime({"^VIX9D": series(24, curve_tail([1.3, 1.4, 1.2, 1.25, 1.12]))})
+        self.assertEqual(st["Ф1 пик паники ниже прошлого"], "on")
+        self.assertIn("повтор 1.25", next(r for r in rows if r["name"] == "Ф1 пик паники ниже прошлого")["shown"])
+
+    def test_lower_peak_respike_as_strong(self):
+        """Повторная волна снова дошла до 1.30+ → 🔴 паника не слабеет."""
+        st, _, _ = self.run_regime({"^VIX9D": series(24, curve_tail([1.4, 1.2, 1.35, 1.3]))})
+        self.assertEqual(st["Ф1 пик паники ниже прошлого"], "off")
+
+    def test_lower_peak_respike_in_progress(self):
+        """Повтор 1.25 ниже 1.30, но отката от него ещё нет → 🟡."""
+        st, _, _ = self.run_regime({"^VIX9D": series(24, curve_tail([1.4, 1.2, 1.25]))})
+        self.assertEqual(st["Ф1 пик паники ниже прошлого"], "wait")
+
+    def test_lower_peak_needs_first_wave(self):
+        """Кривая не доходила до 1.30 → 🟡, первой волны не было."""
+        st, _, rows = self.run_regime()
+        self.assertEqual(st["Ф1 пик паники ниже прошлого"], "wait")
+        self.assertIn("первой волны ≥1.30 нет", next(r for r in rows if r["name"] == "Ф1 пик паники ниже прошлого")["shown"])
+
+    def test_lower_peak_falling_is_not_respike(self):
+        """Живой случай 20–24.11: 1.32 → 1.09 → 1.05 — просто снижение, повтора нет → 🟡."""
+        st, _, rows = self.run_regime({"^VIX9D": series(24, curve_tail([1.32, 1.09, 1.05]))})
+        self.assertEqual(st["Ф1 пик паники ниже прошлого"], "wait")
+        self.assertIn("повтора нет", next(r for r in rows if r["name"] == "Ф1 пик паники ниже прошлого")["shown"])
+
     def test_intraday_flicker_back_keeps_confirmed_green(self):
         """Вчера по закрытию уже 🟢 (1.40 → 1.20); сегодня внутри дня 1.28 — цвет держится по закрытию."""
         tail = curve_tail([1.3, 1.4, 1.2, 1.28])
@@ -276,7 +304,7 @@ class TestTracksAndChanges(Base):
         self.assertIn("BIZD · частный кредит", st)
         self.assertIn("GLD · делевередж", st)
         self.assertEqual(sum(r["track"] == mr.FIN for r in rows), 9)
-        self.assertEqual(sum(r["track"] == mr.HYP for r in rows), 8)
+        self.assertEqual(sum(r["track"] == mr.HYP for r in rows), 9)
         self.assertTrue(all(r["regime"] for r in rows))
 
     def test_gld_deleverage_red_below_20d_low(self):

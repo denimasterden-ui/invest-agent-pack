@@ -40,7 +40,7 @@ EVENTS = [
     ("2026-11-27", "короткая сессия до 13:00 ET + экспирация твоей серии 27.11"),
     ("2026-12-04", "Nonfarm payrolls за ноябрь, 8:30 ET — последний перед FOMC"),
     ("2026-12-08", "разлок SPCX (~798M акций)"),
-    ("2026-12-09", "FOMC: решение 14:00 ET / 22:00 МСК + dot plot (рынок ждёт +25, Уоллер за +50)"),
+    ("2026-12-09", "FOMC: решение 14:00 ET / 22:00 МСК + dot plot (рынок ждёт +25, Уоллер за +50) — развилка конца Ф1"),
     ("2026-12-10", "CPI за ноябрь, 8:30 ET + ~ORCL FQ2 (капекс FY27 $90–95B держат?) + ~TSMC продажи за ноябрь"),
     ("2026-12-17", "отчёт MU (~, сверить дату) — за день до экспирации 18.12"),
     ("2026-12-23", "PCE за ноябрь + ВВП Q3 (3-я оценка)"),
@@ -102,6 +102,39 @@ def capex_rows():
         out.append({"track": HYP, "name": f"Ф2·гайд · {c['ticker']}", "value": 0, "shown": shown, "status": st,
                     "green_at": 0, "to_green_pct": 0.0, "gap_unit": "", "rule": c["what"]})
     return out
+
+
+def lower_peak(curve):
+    """Паника волнами (20.11 → 25.11): после первой волны ≥1.30 и отката ≥0.15 повтор слабее 1.30
+    и откат от него ≥0.10 → 🟢; повтор снова ≥1.30 → 🔴; иначе 🟡. По закрытиям, окно 15 сессий."""
+    c = curve.iloc[-15:]
+    v = [float(x) for x in c]
+    d = lambda i: f"{c.index[i]:%d.%m}"
+    start = next((i for i, x in enumerate(v) if x >= 1.30), None)
+    if start is None:
+        return "wait", f"первой волны ≥1.30 нет (макс. {max(v):.2f})"
+    peak, trough = start, None
+    for i in range(start, len(v)):
+        if v[i] > v[peak]:
+            peak = i
+        elif v[i] <= v[peak] - 0.15:
+            trough = i
+            break
+    if trough is None:
+        return "wait", f"волна {v[peak]:.2f} ({d(peak)}), отката ≥0.15 ещё нет"
+    if trough == len(v) - 1:
+        return "wait", f"волна {v[peak]:.2f} ({d(peak)}) → откат {v[trough]:.2f} ({d(trough)}) · повтора нет"
+    rs = max(range(trough + 1, len(v)), key=lambda i: v[i])        # повторная волна
+    low = min(range(trough, rs), key=lambda i: v[i])               # дно между волнами
+    if v[rs] - v[low] < 0.05:   # кривая просто продолжает снижаться — это не повтор
+        low = min(range(trough, len(v)), key=lambda i: v[i])
+        return "wait", f"волна {v[peak]:.2f} ({d(peak)}) → откат до {v[low]:.2f} ({d(low)}) · повтора нет"
+    trough = low
+    text = (f"волна {v[peak]:.2f} ({d(peak)}) → откат {v[trough]:.2f} ({d(trough)})"
+            f" → повтор {v[rs]:.2f} ({d(rs)}), сейчас {v[-1]:.2f}")
+    if v[rs] >= 1.30:
+        return "off", text
+    return ("on" if rs < len(v) - 1 and v[-1] <= v[rs] - 0.10 else "wait"), text
 
 
 def main():
@@ -198,6 +231,10 @@ def main():
               f"{' · капит-день SMH' if capit else ''}{' · разворот VIX' if vrev else ''}",
               rolled, not deep, "По закрытиям: 🟢 пик волны ≥1.30 и откат ≥0.15 · 🟡 пик ≥1.30, отката ещё нет · "
               "🔴 паника не дошла до 1.30 (слабые пики дают слабые отскоки)"),
+        check("Ф1 пик паники ниже прошлого", c_last, lower_peak(done)[1] + (intraday and f" · внутри дня {v9v3:.2f}"),
+              lower_peak(done)[0] == "on", lower_peak(done)[0] == "off",
+              "По закрытиям, 15 сессий: 🟢 после волны ≥1.30 и отката ≥0.15 повтор не дошёл до 1.30 и откатился на ≥0.10 · "
+              "🟡 повтора нет или он ещё идёт · 🔴 повтор снова ≥1.30 — паника не слабеет"),
         check("Ф1 конец · кривая VIX < 1.0", v9v3, f"{v9v3:.2f} (бар {d['^VIX9D'].index[-1]:%d.%m})", v9v3 < 1.0, v9v3 > 1.10,
               "🟢 ниже 1.0 — паника ушла из ближних сроков · 🔴 выше 1.10"),
         check("Ф1 конец · GLD перестал падать", last["GLD"],
