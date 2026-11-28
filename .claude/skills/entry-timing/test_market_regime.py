@@ -21,7 +21,7 @@ N = 260
 BASE = {"^GSPC": 7000, "^NDX": 25000, "^VIX": 30, "^VIX9D": 24.2, "^VIX3M": 20, "HYG": 76.4,
         "DX-Y.NYB": 104, "^TNX": 4.95, "^SOX": 8500, "SMH": 410, "SPY": 700, "NVDA": 135, "MU": 600,
         "DRAM": 34, "NBIS": 84, "CRWV": 40, "ANT": 87, "BIZD": 12, "GLD": 320, "RSP": 210, "IWD": 250,
-        "IWF": 103, "KRE": 69}
+        "IWF": 103, "KRE": 69, "ORCL": 190, "APLD": 25, "OWL": 15, "LQD": 108}
 
 
 def series(base, tail=()):
@@ -253,17 +253,48 @@ class TestPhase2(Base):
         self.assertIn("капекс держится 2/2", out)
 
     def test_branch_2007_credit_tail(self):
-        """HYG ниже годового минимума 75.5 и BIZD −12% от 60д-максимума → 2007 растяжек 2/2."""
+        """HYG ниже годового минимума 75.5 и BIZD −12% → 2007 растяжек 3/4 (падение HYG зажигает и HYG/LQD)."""
         st, out, _ = self.run_regime({"HYG": series(77, [75.2]), "BIZD": series(12, [10.5])})
         self.assertEqual(st["Ф2·2007 · HYG над годовым минимумом"], "off")
         self.assertEqual(st["Ф2·2007 · BIZD/KRE просадка от 60д-макс."], "off")
-        self.assertIn("2007 растяжек сработало 2/2", out)
+        self.assertIn("2007 растяжек сработало 3/4", out)
 
     def test_branch_2007_yellow_is_not_fired(self):
         """Жёлтая лампа (BIZD −8%) не считается сработавшей растяжкой — регресс бага 20.11."""
         st, out, _ = self.run_regime({"BIZD": series(12, [11.04])})
         self.assertEqual(st["Ф2·2007 · BIZD/KRE просадка от 60д-макс."], "wait")
-        self.assertIn("2007 растяжек сработало 0/2", out)
+        self.assertIn("2007 растяжек сработало 0/4", out)
+
+
+class TestBuildCredit(Base):
+    def test_build_credit_basket_red(self):
+        """ORCL и CRWV рушатся ниже 20д-минимума корзины → 🔴, растяжка 2007 считается."""
+        st, out, rows = self.run_regime({"ORCL": series(190, [150]), "CRWV": series(40, [28])})
+        self.assertEqual(st["Ф2·2007 · кредит стройки (ORCL/CRWV/APLD/OWL)"], "off")
+        self.assertIn("2007 растяжек сработало 1/4", out)
+        r = next(r for r in rows if r["name"].startswith("Ф2·2007 · кредит стройки"))
+        self.assertIn("ORCL -21%", r["shown"])
+
+    def test_build_credit_basket_green(self):
+        st, _, _ = self.run_regime({"ORCL": series(190, [200] * 3)})
+        self.assertEqual(st["Ф2·2007 · кредит стройки (ORCL/CRWV/APLD/OWL)"], "on")
+
+    def test_hy_vs_ig_red(self):
+        """HYG падает, LQD стоит → HYG/LQD ниже 20д-минимума → 🔴."""
+        st, _, _ = self.run_regime({"HYG": series(76.4, [75.9])})
+        self.assertEqual(st["Ф2·2007 · HY против IG (HYG/LQD)"], "off")
+
+    def test_credit_events_from_file(self):
+        capex = {"companies": [], "credit": [
+            {"name": "ORCL в HY", "what": "агентство опускает ORCL ниже BBB-", "status": "watch",
+             "news": [{"date": "2026-11-20", "text": "CDS 316 б.п.", "tone": "−"}]},
+            {"name": "кредиты ЦОД ниже номинала", "what": "продажи ниже 90", "status": "hit", "verdict": "HSBC ~85"}]}
+        st, out, rows = self.run_regime(capex=capex)
+        self.assertEqual(st["Ф2·2007 · событие · ORCL в HY"], "wait")
+        self.assertEqual(st["Ф2·2007 · событие · кредиты ЦОД ниже номинала"], "off")
+        self.assertIn("2007 растяжек сработало 1/6", out)
+        r = next(r for r in rows if r["name"] == "Ф2·2007 · событие · ORCL в HY")
+        self.assertIn("20.11 (−) CDS 316", r["shown"])
 
 
 class TestCapexGuides(Base):
@@ -304,7 +335,7 @@ class TestTracksAndChanges(Base):
         self.assertIn("BIZD · частный кредит", st)
         self.assertIn("GLD · делевередж", st)
         self.assertEqual(sum(r["track"] == mr.FIN for r in rows), 9)
-        self.assertEqual(sum(r["track"] == mr.HYP for r in rows), 9)
+        self.assertEqual(sum(r["track"] == mr.HYP for r in rows), 11)
         self.assertTrue(all(r["regime"] for r in rows))
 
     def test_gld_deleverage_red_below_20d_low(self):

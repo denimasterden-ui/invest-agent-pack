@@ -53,7 +53,7 @@ JOURNAL = STATE.parent / "journal.md"   # строка на каждый про�
 HISTORY = STATE.parent / "history.jsonl"  # все лампы с цифрами на каждый прогон — для статистики
 T = ["^GSPC", "^NDX", "^VIX", "^VIX9D", "^VIX3M", "HYG", "DX-Y.NYB", "^TNX",
      "^SOX", "SMH", "SPY", "NVDA", "MU", "DRAM", "NBIS", "CRWV", "ANT",
-     "BIZD", "GLD", "RSP", "IWD", "IWF", "KRE"]
+     "BIZD", "GLD", "RSP", "IWD", "IWF", "KRE", "ORCL", "APLD", "OWL", "LQD"]
 FIN, AI, HYP = "Финусловия", "ИИ-трек", "Гипотеза"
 # Гипотеза 20.11.2026 «двухфазный разбор капекса»: Ф1 — принудительный делевередж переполненных
 # трейдов (ИИ + золото) до ~середины декабря, кончается отскоком лидеров; Ф2 (янв–апр 2027) решают
@@ -63,6 +63,9 @@ HYG_YEAR_LOW = 75.5   # годовой минимум HYG — растяжка �
 # status: hold = держат/растят (🟢), cut = режут (🔴), иначе ждём (🟡). Цвет — только по официальным цифрам/гайдам,
 # новости до отчёта меняют лишь подпись (тон + / − / 0). При правке — scp на сервер рядом со скриптом.
 CAPEX_FILE = Path(__file__).with_name("capex_signals.json")
+# Кредит стройки ИИ (разбор «Mark to Swap» 28.11.2026): CDS гарантов (ORCL 316 б.п., CRWV 1 145) не видны в HYG/CDX.
+# Котировок CDS нет → прокси: корзина плательщиков/кредиторов стройки + HY против IG. События — вручную в CAPEX_FILE["credit"].
+BUILD_CREDIT = ["ORCL", "CRWV", "APLD", "OWL"]
 
 
 def lamp(track, name, value, fmt, green_dir, green_at, red_if, rule):
@@ -100,6 +103,22 @@ def capex_rows():
             shown += f" · {n['date'][8:10]}.{n['date'][5:7]} ({n['tone']}) {n['text']}"
         st = {"hold": "on", "cut": "off"}.get(c.get("status"), "wait")
         out.append({"track": HYP, "name": f"Ф2·гайд · {c['ticker']}", "value": 0, "shown": shown, "status": st,
+                    "green_at": 0, "to_green_pct": 0.0, "gap_unit": "", "rule": c["what"]})
+    return out
+
+
+def credit_rows():
+    """Событийные лампы «Ф2·2007 · событие · …» из CAPEX_FILE["credit"]: status hit → 🔴, ok → 🟢, иначе 🟡."""
+    if not CAPEX_FILE.exists():
+        return []
+    out = []
+    for c in json.loads(CAPEX_FILE.read_text()).get("credit", []):
+        shown = c.get("verdict") or "не случилось"
+        if c.get("news"):
+            n = max(c["news"], key=lambda x: x["date"])
+            shown += f" · {n['date'][8:10]}.{n['date'][5:7]} ({n['tone']}) {n['text']}"
+        st = {"ok": "on", "hit": "off"}.get(c.get("status"), "wait")
+        out.append({"track": HYP, "name": f"Ф2·2007 · событие · {c['name']}", "value": 0, "shown": shown, "status": st,
                     "green_at": 0, "to_green_pct": 0.0, "gap_unit": "", "rule": c["what"]})
     return out
 
@@ -209,6 +228,10 @@ def main():
     gld_streak = len(gl) - 1 - new_low[-1] if new_low else 13
     gld_last_low = f"посл. новый минимум {float(gl.iloc[new_low[-1]]):.2f} ({gl.index[new_low[-1]]:%d.%m})" if new_low else "новых минимумов 13 сессий нет"
     rsp, iwd, bk = relp("RSP", "SPY"), relp("IWD", "IWF"), min(dd60("BIZD"), dd60("KRE"))
+    # Корзина кредита стройки: среднее из нормированных на 60 сессий назад закрытий; HY против IG — HYG/LQD.
+    bc = sum(d[t].Close.iloc[-61:] / float(d[t].Close.iloc[-61]) for t in BUILD_CREDIT).dropna() / len(BUILD_CREDIT)
+    hl = (d["HYG"].Close / d["LQD"].Close).dropna()
+    above_lo = lambda x: (float(x.iloc[-1]) > float(x.rolling(20).mean().iloc[-1]), float(x.iloc[-1]) < float(x.iloc[-21:-1].min()))
     # Пик паники (опережающий): кривая VIX в этой волне (7 сессий) была ≥1.30 и откатилась на ≥0.15.
     # Бэктест 2018–2026 (12 сигналов): SMH +20д медиана +6.6%, в плюсе 83%, на ~5 сессий раньше «кривая <1.0».
     # Мягкий вариант (≥1.10/−0.10 + капит-день/разворот VIX) — медиана −0.5%, отброшен; капит-день — справкой.
@@ -251,8 +274,14 @@ def main():
               last["HYG"] < HYG_YEAR_LOW, f"🟢 выше {HYG_YEAR_LOW + 0.5} · 🔴 ниже {HYG_YEAR_LOW} — кредитный хвост"),
         check("Ф2·2007 · BIZD/KRE просадка от 60д-макс.", bk, f"{bk:.1f}%", bk > -5, bk < -10,
               "🟢 мельче −5% · 🔴 глубже −10% — частный кредит/банки ломаются"),
+        check("Ф2·2007 · кредит стройки (ORCL/CRWV/APLD/OWL)", float(bc.iloc[-1]),
+              f"{float(bc.iloc[-1]) - 1:+.1%} за 60 сес. · 20д-мин. {float(bc.iloc[-21:-1].min()) - 1:+.1%} · "
+              + ", ".join(f"{t} {r10(t):+.0%}" for t in BUILD_CREDIT) + " (10 дн.)",
+              *above_lo(bc), "Прокси CDS гарантов (Mark to Swap): 🟢 корзина выше 20д · 🔴 ниже 20д-минимума — стройку переоценивают"),
+        check("Ф2·2007 · HY против IG (HYG/LQD)", float(hl.iloc[-1]), f"{float(hl.iloc[-1]):.4f} · 20д-мин. {float(hl.iloc[-21:-1].min()):.4f}",
+              *above_lo(hl), "🟢 HY не хуже IG (выше 20д) · 🔴 ниже 20д-минимума — спред HY расширяется"),
     ]
-    rows += capex_rows()
+    rows += capex_rows() + credit_rows()
     if curve_stale:
         for r in rows:
             if "кривая" in r["name"].lower() or "пик паники" in r["name"]:
@@ -264,7 +293,7 @@ def main():
     hyp = (f"{'Фаза 1 закончилась → ждём Ф2' if p1 == 3 else 'Фаза 1 (делевередж), признаков конца'} {p1}/3"
            f", пик паники {'ДА' if by['Ф1 пик паники (ранний)'] == 'on' else 'нет'}"
            f" · Ф2: путь 2000 {n_on('Ф2·2000')}/2, капекс держится {capex}/2 (SMH>SPY, ANT>IPO; гайды — вручную),"
-           f" 2007 растяжек сработало {n_on('Ф2·2007', 'off')}/2"
+           f" 2007 растяжек сработало {n_on('Ф2·2007', 'off')}/{sum(k.startswith('Ф2·2007') for k in by)}"
            f" · гайды: держат {n_on('Ф2·гайд')}, режут {n_on('Ф2·гайд', 'off')}, ждём {n_on('Ф2·гайд', 'wait')}")
 
     def regime(track):

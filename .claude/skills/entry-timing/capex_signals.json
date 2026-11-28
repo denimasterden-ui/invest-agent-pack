@@ -1,5 +1,5 @@
 {
- "updated": "2026-11-25",
+ "updated": "2026-11-28",
  "note": "status: hold/cut/wait. Цвет только по официальным гайдам и цифрам; новости — подпись с тоном.",
  "companies": [
   {
@@ -261,6 +261,52 @@
      "tone": "+",
      "text": "Q3 FY27: бэклог ИИ $132.3B, гайд ИИ-серверов FY27 поднят до $78B; запасы ×2.8 с января (не объяснены на звонке), займы клиентам к/к +$0.5B; акция после отчёта ~+0.9% ($295.28 → ~$298, 00:59 ET 25.11) после −11.8% днём",
      "source": "https://investors.delltechnologies.com/news-events/press-releases/detail/1665/dell-technologies-delivers-third-quarter-fiscal-2027-financial-results"
+    }
+   ]
+  }
+ ],
+ "credit": [
+  {
+   "name": "ORCL в HY",
+   "what": "🔴 S&P/Moody's/Fitch опускают ORCL ниже BBB-/Baa3 → вынужденные продажи страховщиков (капитал NAIC ×3.4) · 🟢 CDS ORCL < 135 б.п. (возврат в IG по свопам) · сейчас S&P BBB- (09.07.26), Moody's Baa2 негатив, CDS 316 (B+)",
+   "status": "watch",
+   "news": [
+    {
+     "date": "2026-11-20",
+     "text": "CDS ORCL 316 б.п. (было <60), по свопам B+, до HY у агентств одна ступень",
+     "tone": "−",
+     "source": "https://www.groundbrkr.com/p/mark-to-swap-how-the-market-is-mispricing"
+    }
+   ]
+  },
+  {
+   "name": "кредиты ЦОД ниже номинала",
+   "what": "🔴 банки/кредиторы продают кредиты на кампусы ниже ~90 (подтверждено ≥2 источниками) · 🟢 синдикации закрываются по номиналу",
+   "status": "watch",
+   "news": [
+    {
+     "date": "2026-11-20",
+     "text": "по Groundbreaker: HSBC продал часть кредита Jupiter ~85 центов (не сверено)",
+     "tone": "−",
+     "source": "https://www.groundbrkr.com/p/mark-to-swap-how-the-market-is-mispricing"
+    }
+   ]
+  },
+  {
+   "name": "аренды ЦОД: отказы/переносы",
+   "what": "🔴 гиперскейлер или лаборатория отказывается/переносит подписанную аренду, неоклауд пересматривает контракт · 🟢 новые аренды подписываются без переносов",
+   "status": "watch"
+  },
+  {
+   "name": "NVDA CDS у границы IG",
+   "what": "🔴 CDS NVDA > 135 б.п. (уход в HY по свопам) · 🟢 < 100 · сейчас ~129, пик 145 при уходе Хуанга (по Groundbreaker, не сверено)",
+   "status": "watch",
+   "news": [
+    {
+     "date": "2026-11-20",
+     "text": "CDS NVDA ~129 б.п., ~6 б.п. до HY по свопам",
+     "tone": "−",
+     "source": "https://www.groundbrkr.com/p/mark-to-swap-how-the-market-is-mispricing"
     }
    ]
   }
