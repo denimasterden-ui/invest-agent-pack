@@ -1,0 +1,102 @@
+{
+  "note": "Список наблюдения детектора новостей. queries — поисковые фразы Google News (точное имя в кавычках). primary — ленты первоисточников (newsroom/регулятор): их пункты помечаются «первоисточник».",
+  "tickers": {
+    "NVDA": [
+      "\"Nvidia\""
+    ],
+    "GOOGL": [
+      "\"Alphabet\" OR \"Google\" stock",
+      "\"DeepMind\" OR \"Gemini\""
+    ],
+    "META": [
+      "\"Meta Platforms\" OR \"Meta\" stock"
+    ],
+    "MSFT": [
+      "\"Microsoft\" stock"
+    ],
+    "AMZN": [
+      "\"Amazon\" stock OR AWS"
+    ],
+    "TSM": [
+      "\"TSMC\""
+    ],
+    "MU": [
+      "\"Micron\" OR DRAM OR HBM"
+    ],
+    "AVGO": [
+      "\"Broadcom\""
+    ],
+    "ORCL": [
+      "\"Oracle\" stock"
+    ],
+    "DELL": [
+      "\"Dell\" stock"
+    ],
+    "NBIS": [
+      "\"Nebius\""
+    ],
+    "CRWV": [
+      "\"CoreWeave\""
+    ],
+    "ANT": [
+      "\"Anthropic\" stock"
+    ],
+    "COHR": [
+      "\"Coherent\" stock OR optical"
+    ],
+    "SFM": [
+      "\"Sprouts Farmers\""
+    ],
+    "MELI": [
+      "\"MercadoLibre\""
+    ],
+    "ERO": [
+      "\"Ero Copper\" OR copper supply"
+    ],
+    "QXO": [
+      "\"QXO\""
+    ],
+    "ZTS": [
+      "\"Zoetis\""
+    ],
+    "MOH": [
+      "\"Molina Healthcare\""
+    ],
+    "UNH": [
+      "\"UnitedHealth\""
+    ],
+    "CHTR": [
+      "\"Charter Communications\""
+    ]
+  },
+  "topics": {
+    "Fed": [
+      "\"Federal Reserve\" OR FOMC rate",
+      "\"Federal Reserve\" balance sheet OR \"Treasury purchases\" OR QT"
+    ],
+    "Инфляция/данные": [
+      "\"US\" PCE OR CPI OR \"jobs report\" OR payrolls OR ISM"
+    ],
+    "Пошлины": [
+      "tariffs Trump"
+    ],
+    "Burry": [
+      "\"Michael Burry\""
+    ],
+    "Хуанг/Конгресс": [
+      "Huang Congress testimony OR hearing"
+    ],
+    "Капекс ИИ": [
+      "\"AI capex\" OR \"data center\" spending"
+    ],
+    "Кредит ИИ": [
+      "\"private credit\" OR \"Blue Owl\" OR BDC",
+      "\"data center\" debt OR bonds OR financing OR loan"
+    ]
+  },
+  "primary": {
+    "NVDA": "https://nvidianews.nvidia.com/rss.xml",
+    "META": "https://about.fb.com/feed/",
+    "Fed": "https://www.federalreserve.gov/feeds/press_all.xml"
+  }
+}

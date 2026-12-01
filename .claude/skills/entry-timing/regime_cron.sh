@@ -16,3 +16,6 @@ if (( rc != 0 )) && [ -n "$TG_BOT_TOKEN" ] && [ -n "$TG_CHAT_ID" ]; then
     --data-urlencode "text=⚠ Режим рынка $(TZ=America/New_York date +%H:%M) ET — проверка НЕ прошла (код ${rc})
 ${err}"
 fi
+# Сторож размеченных уровней: пересечение → пуш с планом по позиции (каждый уровень один раз).
+echo "--- уровни"
+LEVELS_FILE=/opt/invest-regime/levels.json timeout 120 venv/bin/python level_watch.py 2>&1 | grep -v -i crumb

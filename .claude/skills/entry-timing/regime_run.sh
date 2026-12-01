@@ -7,5 +7,7 @@ if (( dow > 5 || 10#$hm < 930 || 10#$hm > 1640 )); then
 fi
 cd /Users/denis/Documents/Claude/invest-agent || exit 1
 "${INVEST_PY:-$HOME/.venvs/invest312/bin/python}" .claude/skills/entry-timing/market_regime.py --json /tmp/invest-regime.json 2>&1 | grep -v -i crumb
+echo "--- уровни ---"
+"${INVEST_PY:-$HOME/.venvs/invest312/bin/python}" .claude/skills/entry-timing/level_watch.py 2>&1 | grep -v -i crumb
 echo "--- журнал ---"
 tail -n 12 ~/.cache/invest-regime/journal.md
