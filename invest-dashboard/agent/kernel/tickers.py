@@ -154,6 +154,7 @@ TICKERS = [
     {"key": "MRX",   "yf": "MRX",      "currency": "USD", "name": "Marex Group",               "group": "Финансы & Fintech",      "research_type": "fintech", "business_type": "asset_light_finance"},
     {"key": "PYPL",  "yf": "PYPL",     "currency": "USD", "name": "PayPal Holdings",           "group": "Финансы & Fintech",      "research_type": "fintech", "business_type": "asset_light_finance"},
     {"key": "FISV",  "yf": "FISV",     "currency": "USD", "name": "Fiserv",                    "group": "Финансы & Fintech",      "research_type": "fintech", "business_type": "asset_light_finance"},
+    {"key": "SOFI",  "yf": "SOFI",     "currency": "USD", "name": "SoFi Technologies",         "group": "Финансы & Fintech",      "research_type": "fintech", "business_type": "balance_finance"},
 
     # --- Healthcare ---
     {"key": "UNH",   "yf": "UNH",      "currency": "USD", "name": "UnitedHealth",              "group": "Healthcare",             "research_type": "healthcare"},

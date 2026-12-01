@@ -1276,7 +1276,7 @@ def _print_fork(b, item):
             print(f"    · {r}")
         return 0
     low, high = res.corridor
-    years = res.expected["years"]
+    years = res.expected["years"] if res.expected else None
     paid = fork.paid_in(b.price, b.corridor, res.corridor)
     print(f"\n  {f.label} · «{f.thesis}»")
     print(f"    канал: {f.channel} — «{f.channel_reason}»")
@@ -1296,9 +1296,12 @@ def _print_fork(b, item):
         print(f"    ПРЕДУПРЕЖДЕНИЕ: {line}")
     print(f"    {paid.label}   (цена {b.price:,.2f} {b.price_currency})")
     e = res.expected
-    print(f"    за {f.horizon_months} мес ({years:g} г.) к коридору: "
-          f"низ {e['low'][1]:+.0%} · середина {e['mid'][1]:+.0%} · "
-          f"верх {e['high'][1]:+.0%} годовых")
+    if e is None:
+        print("    доходность не считается: терминальная маржа без якоря")
+    else:
+        print(f"    за {f.horizon_months} мес ({years:g} г.) к коридору: "
+              f"низ {e['low'][1]:+.0%} · середина {e['mid'][1]:+.0%} · "
+              f"верх {e['high'][1]:+.0%} годовых")
     if f.deferred_from is not None:
         print(f"    срок перенесён с {f.deferred_from} мес — коридор тот же, "
               f"годовая доходность ниже")

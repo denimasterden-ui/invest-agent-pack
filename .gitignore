@@ -15,3 +15,6 @@ sinizza-*.json
 .DS_Store
 # локальные прогоны
 invest-dashboard/agent-run/runs/
+
+# Копии скиллов для других агентов (Codex/Cursor) — генерятся локально, источник правды .claude/skills
+.agents/
