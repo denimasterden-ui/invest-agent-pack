@@ -133,8 +133,9 @@ def load_stories(now):
     return [s for s in json.loads(STORIES.read_text()) if datetime.fromisoformat(s["last_seen"]) >= cutoff]
 
 
-def merge(stories, key, item, now, primary=False):
-    """Кладёт пункт в существующий сюжет или открывает новый. Возвращает сюжет, если он новый."""
+def merge(stories, key, item, now, primary=False, join_only=False):
+    """Кладёт пункт в существующий сюжет или открывает новый. Возвращает сюжет, если он новый.
+    join_only: пункт только подтверждает уже открытый сюжет (заголовок без якоря бумаги), новый не открывает."""
     if NOISE.search(item["title"]):
         return None
     w = words(item["title"])
@@ -159,6 +160,8 @@ def merge(stories, key, item, now, primary=False):
                 s["published"] = pub
             s["last_seen"] = now.isoformat()
             return None
+    if join_only:
+        return None
     s = {"title": item["title"], "words": sorted(w), "keys": [key], "sources": [item["source"]] if item["source"] else [],
          "links": [item["link"]], "primary": primary, "published": pub,
          "first_seen": now.isoformat(), "last_seen": now.isoformat()}
@@ -199,12 +202,14 @@ def poll(when="1d", now=None, fetcher=fetch, part=(0, 1)):
         except Exception as e:  # сеть/лента легла — не валим весь опрос, но говорим
             errors.append(f"{key}: {type(e).__name__}")
             continue
-        for it in items:
+        # Заголовок без якоря бумаги (when:2h матчит тело статьи) не открывает сюжет, но может подтвердить
+        # уже открытый — так засчитывается контрагент («Blackstone покупает ДЦ» к сделке Amazon).
+        tagged = [(it, not primary and key in anchor and not any(re.search(rf"\b{re.escape(a)}\b", it["title"].lower())
+                                                                  for a in anchor[key])) for it in items]
+        for it, loose in sorted(tagged, key=lambda x: x[1]):
             if it["published"] and it["published"] < horizon:
                 continue
-            if not primary and key in anchor and not any(re.search(rf"\b{re.escape(a)}\b", it["title"].lower()) for a in anchor[key]):
-                continue
-            s = merge(stories, key, it, now, primary)
+            s = merge(stories, key, it, now, primary, join_only=loose)
             if s:
                 new.append(s)
     CACHE.mkdir(parents=True, exist_ok=True)

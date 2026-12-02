@@ -120,6 +120,13 @@ class NewsWatch(unittest.TestCase):
         self.assertEqual(sorted(s["title"][:10] for s in new), ["Alphabet s", "Google's G"])
         self.assertEqual(nw.anchors(['"Micron" OR DRAM OR HBM']), ["micron", "dram", "hbm"])
 
+    def test_anchorless_counterparty_confirms_open_story(self):
+        feed = rss(("Blackstone buys $5 billion data center portfolio", "Blackstone", "Mon, 16 Nov 2026 14:00:00 GMT"),
+                   ("Amazon sells $5 billion data center portfolio to Blackstone", "Reuters", "Mon, 16 Nov 2026 13:00:00 GMT"))
+        (self.tmp / "w.json").write_text(json.dumps({"tickers": {"AMZN": ['"Amazon" stock OR AWS']}, "topics": {}, "primary": {}}))
+        new, _ = nw.poll("1d", datetime(2026, 11, 16, 18, tzinfo=timezone.utc), fetcher=lambda url: feed)
+        self.assertEqual([sorted(s["sources"]) for s in new], [["Blackstone", "Reuters"]])
+
     def test_threshold_rises_with_noisy_background_and_triggers_lower_it(self):
         base = [{"keys": ["NVDA"], "sources": [f"s{i}" for i in range(k)], "title": "x", "primary": False,
                  "published": NOW.isoformat(), "first_seen": NOW.isoformat()} for k in (1, 2, 3, 3, 3)]
