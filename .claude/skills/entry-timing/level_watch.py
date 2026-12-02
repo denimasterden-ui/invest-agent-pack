@@ -94,7 +94,12 @@ def main(argv):
     STATE.parent.mkdir(parents=True, exist_ok=True)
     STATE.write_text(json.dumps(sorted(fired | {key for _, _, key in hits})))
     token, chat = os.environ.get("TG_BOT_TOKEN"), os.environ.get("TG_CHAT_ID")
-    if token and chat:
+    outbox = os.environ.get("TG_OUTBOX")  # сервер: в ящик «Пульса» (см. market_regime.py)
+    if outbox:
+        Path(outbox).mkdir(parents=True, exist_ok=True)
+        (Path(outbox) / f"{now_et:%Y%m%dT%H%M}-2-levels.txt").write_text("🎯 Уровни\n\n" + "\n\n".join(texts))
+        print("ящик: уровни")
+    elif token and chat:
         text = "🎯 Уровни\n\n" + "\n\n".join(texts) + "\n\nРешение за тобой."
         urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage",
                                urllib.parse.urlencode({"chat_id": chat, "text": text}).encode(), timeout=15)

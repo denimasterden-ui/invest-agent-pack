@@ -1,6 +1,7 @@
 """Тесты очереди срочного — без сети.  Запуск: "$INVEST_PY" .claude/skills/entry-timing/test_news_queue.py -v"""
 import sys
 import unittest
+import unittest.mock
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -42,6 +43,20 @@ class Queue(unittest.TestCase):
             nq.main(["publish", "--ids", "x", "--dry"])
         sys.stdin = io.StringIO("Текст")
         self.assertEqual(nq.main(["publish", "--ids", "x", "--dry"]), 0)
+
+
+    def test_outbox_listed_and_only_stale_flushed(self):
+        import os
+        import tempfile
+        box = Path(tempfile.mkdtemp())
+        old, fresh = box / "20261202T0937-1-regime.txt", box / "20261202T1007-1-regime.txt"
+        old.write_text("✓ Режим рынка 09:37 ET — без смен")
+        fresh.write_text("🔔 Режим рынка 10:07 ET — смены")
+        os.utime(old, (0, NOW.timestamp() - 20 * 60))
+        os.utime(fresh, (0, NOW.timestamp() - 5 * 60))
+        with unittest.mock.patch.object(nq, "OUTBOX", box):
+            self.assertEqual([x["file"] for x in nq.outbox_items()], [old.name, fresh.name])
+            self.assertEqual(nq.stale_outbox(NOW, 15), [old])
 
 
 if __name__ == "__main__":

@@ -6,8 +6,12 @@
 
   python news_queue.py pending [--hours 24]          # JSON: неопубликованное срочное + признаки
   python news_queue.py digest 18                     # JSON: сюжеты за N ч (≥2 ист.) + признаки — для сводки
-  python news_queue.py publish --ids a,b [--dry] < text.txt   # отправить текст и пометить сюжеты
+  python news_queue.py publish --ids a,b [--outbox f1,f2] [--silent] [--dry] < text.txt  # отправить и пометить
   python news_queue.py mark --ids c,d                # шум: убрать из очереди без отправки
+  python news_queue.py flush --older 15              # досылка: ящик, не забранный «Пульсом» за N мин
+
+Ящик (OUTBOX): светофор и сторож уровней кладут сюда отчёт слота сессии (TG_OUTBOX). «Пульс» Claude
+забирает его вместе с новостями одним сообщением (publish --outbox …); не забрал — досылает flush.
 """
 import hashlib
 import json
@@ -22,6 +26,7 @@ HERE = Path(__file__).parent
 STORIES = Path.home() / ".cache" / "invest-news" / "stories.json"
 PUBLISHED = Path.home() / ".cache" / "invest-news" / "published.json"
 BOARD = Path(os.environ.get("BOARD_FILE", HERE / "board.json"))
+OUTBOX = Path(os.environ.get("TG_OUTBOX", HERE / "outbox"))
 SIGN_KEYS = ("price", "chg_pct", "signal_label", "base_label", "p_iv15", "group")
 
 
@@ -53,13 +58,27 @@ def digest(stories, board, now, hours, min_n=2):
     return sorted([r for r in rs if r["n"] >= min_n or r["primary"]], key=lambda r: -r["n"])
 
 
-def send(text):
+def outbox_items():
+    return [{"file": f.name, "text": f.read_text()} for f in sorted(OUTBOX.glob("*.txt"))] if OUTBOX.exists() else []
+
+
+def stale_outbox(now, minutes):
+    """Файлы ящика старше N минут — «Пульс» их не забрал (мак выключен/Claude не запущен)."""
+    if not OUTBOX.exists():
+        return []
+    cutoff = now.timestamp() - minutes * 60
+    return [f for f in sorted(OUTBOX.glob("*.txt")) if f.stat().st_mtime < cutoff]
+
+
+def send(text, silent=False):
     token, chat = os.environ.get("TG_BOT_TOKEN"), os.environ.get("TG_CHAT_ID")
     if not (token and chat):
         raise SystemExit("нет TG_BOT_TOKEN/TG_CHAT_ID")
     urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage",
                            urllib.parse.urlencode({"chat_id": chat, "text": text[:4000],
-                                                   "disable_web_page_preview": "true"}).encode(), timeout=15)
+                                                   "disable_web_page_preview": "true",
+                                                   "disable_notification": "true" if silent else "false"}).encode(),
+                           timeout=15)
 
 
 def load_env():
@@ -79,7 +98,8 @@ def main(argv):
     cmd = argv[0] if argv else "pending"
     if cmd == "pending":
         hours = float(argv[argv.index("--hours") + 1]) if "--hours" in argv else 24
-        out = {"as_of": board.get("as_of"), "items": pending(stories, published, board, now, hours)}
+        out = {"as_of": board.get("as_of"), "outbox": outbox_items(),
+               "items": pending(stories, published, board, now, hours)}
     elif cmd == "digest":
         out = {"as_of": board.get("as_of"), "items": digest(stories, board, now, float(argv[1]))}
     elif cmd == "mark":  # отброшено как шум — убрать из очереди без отправки
@@ -88,6 +108,19 @@ def main(argv):
         PUBLISHED.write_text(json.dumps(sorted(published | {i for i in ids if i})))
         print(f"помечено без отправки {len([i for i in ids if i])}")
         return 0
+    elif cmd == "flush":
+        minutes = float(argv[argv.index("--older") + 1]) if "--older" in argv else 15
+        files = stale_outbox(now, minutes)
+        if not files:
+            print("ящик пуст")
+            return 0
+        load_env()
+        send("⚙️ без Claude — автоотправка сервера\n\n" + "\n\n".join(f.read_text() for f in files)
+             + "\n\nРешение за тобой, я не советник.")
+        for f in files:
+            f.unlink()
+        print(f"досылка: {len(files)} из ящика")
+        return 0
     elif cmd == "publish":
         ids = [i for i in argv[argv.index("--ids") + 1].split(",") if i] if "--ids" in argv else []
         text = sys.stdin.read().strip()
@@ -95,9 +128,12 @@ def main(argv):
             raise SystemExit("пустой текст — нечего публиковать")
         if "--dry" not in argv:
             load_env()
-            send(text)
+            send(text, silent="--silent" in argv)
             PUBLISHED.parent.mkdir(parents=True, exist_ok=True)
             PUBLISHED.write_text(json.dumps(sorted(published | set(ids))))
+            for name in (argv[argv.index("--outbox") + 1].split(",") if "--outbox" in argv else []):
+                if name and (OUTBOX / Path(name).name).exists():
+                    (OUTBOX / Path(name).name).unlink()
         print(f"{'dry: ' if '--dry' in argv else ''}отправлено, помечено {len(ids)}")
         return 0
     else:

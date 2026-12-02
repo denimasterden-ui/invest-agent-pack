@@ -348,12 +348,19 @@ def main():
                             "lamps": {r["name"]: {"value": r["value"], "status": r["status"]} for r in rows}},
                            ensure_ascii=False) + "\n")
     # Пуш в Telegram при смене цвета — только если заданы TG_BOT_TOKEN и TG_CHAT_ID (на сервере).
+    # TG_OUTBOX (сервер): отчёт ложится в ящик — его забирает «Пульс» Claude одним сообщением с новостями,
+    # а если за 20 мин не забрал — досылает news_queue.py flush. Без ящика — прямой пуш, как раньше.
     token, chat = os.environ.get("TG_BOT_TOKEN"), os.environ.get("TG_CHAT_ID")
-    if token and chat:
-        if changed:
-            text = f"🔔 Режим рынка {now_et:%H:%M} ET — смены\n{counts}\n" + "\n".join(f"• {c}" for c in changed)
-        else:
-            text = f"✓ Режим рынка {now_et:%H:%M} ET — без смен\n{counts}"
+    outbox = os.environ.get("TG_OUTBOX")
+    if changed:
+        text = f"🔔 Режим рынка {now_et:%H:%M} ET — смены\n{counts}\n" + "\n".join(f"• {c}" for c in changed)
+    else:
+        text = f"✓ Режим рынка {now_et:%H:%M} ET — без смен\n{counts}"
+    if outbox:
+        Path(outbox).mkdir(parents=True, exist_ok=True)
+        (Path(outbox) / f"{now_et:%Y%m%dT%H%M}-1-regime.txt").write_text(text)
+        print(f"ящик: режим ({len(changed)} смен)")
+    elif token and chat:
         try:
             urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage",
                                    urllib.parse.urlencode({"chat_id": chat, "text": text,
