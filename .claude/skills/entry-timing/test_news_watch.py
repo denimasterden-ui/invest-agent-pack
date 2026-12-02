@@ -107,6 +107,19 @@ class NewsWatch(unittest.TestCase):
         self.assertIsNotNone(nw.merge(stories, "ORCL", late, NOW))   # 18 ч — уже другое событие
         self.assertIsNotNone(nw.merge(stories, "META", other, NOW))  # другая бумага
 
+    def test_ticker_story_needs_anchor_in_title(self):
+        # when:2h Google ищет по телу статьи: Alphabet в некрологе рестлера — не сюжет GOOGL
+        feed = rss(("Alphabet shares hold Monday's rally", "A", "Mon, 23 Nov 2026 14:00:00 GMT"),
+                   ("Gemini, December 2026: Your Monthly Horoscope", "B", "Mon, 23 Nov 2026 14:00:00 GMT"),
+                   ("Bronson Reed remembered: Wrestlepalooza looms", "C", "Mon, 23 Nov 2026 14:00:00 GMT"),
+                   ("Google's Gemini 4 turns one photo into a sheet", "D", "Mon, 23 Nov 2026 14:00:00 GMT"))
+        w = {"tickers": {"GOOGL": ['"Alphabet" OR "Google" stock', '"Google Gemini" OR "DeepMind"']},
+             "topics": {"Пошлины": ["tariffs Trump"]}, "primary": {}}
+        (self.tmp / "w.json").write_text(json.dumps(w))
+        new, _ = nw.poll("1d", NOW, fetcher=lambda url: feed if "Alphabet" in url or "Gemini" in url else "<rss></rss>")
+        self.assertEqual(sorted(s["title"][:10] for s in new), ["Alphabet s", "Google's G"])
+        self.assertEqual(nw.anchors(['"Micron" OR DRAM OR HBM']), ["micron", "dram", "hbm"])
+
     def test_threshold_rises_with_noisy_background_and_triggers_lower_it(self):
         base = [{"keys": ["NVDA"], "sources": [f"s{i}" for i in range(k)], "title": "x", "primary": False,
                  "published": NOW.isoformat(), "first_seen": NOW.isoformat()} for k in (1, 2, 3, 3, 3)]

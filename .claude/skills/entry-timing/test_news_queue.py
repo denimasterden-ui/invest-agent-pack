@@ -1,0 +1,48 @@
+"""Тесты очереди срочного — без сети.  Запуск: "$INVEST_PY" .claude/skills/entry-timing/test_news_queue.py -v"""
+import sys
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import news_queue as nq  # noqa: E402
+
+NOW = datetime(2026, 12, 2, 12, tzinfo=timezone.utc)
+
+
+def story(title, sources, seen="2026-12-02T10:00+00:00", **kw):
+    return {"title": title, "keys": ["NVDA"], "sources": sources, "primary": False, "links": ["https://x"],
+            "published": seen, "first_seen": seen, **kw}
+
+
+BOARD = {"tickers": [{"ticker": "NVDA", "price": 156.8, "chg_pct": 2.8, "signal_label": "между", "base_label": "нет Base",
+                      "p_iv15": None, "group": "ИИ", "news24": 9}]}
+
+
+class Queue(unittest.TestCase):
+    def test_pending_only_queued_fresh_unpublished_with_signs(self):
+        hot = story("Huang grilled", ["a", "b", "c"], pushed="2026-12-02T10:30+00:00")
+        old = story("Old", ["a", "b"], pushed="2026-11-30T10:00+00:00")
+        quiet = story("Quiet", ["a", "b"])
+        done = story("Done", ["a", "b"], pushed="2026-12-02T11:00+00:00")
+        rows = nq.pending([hot, old, quiet, done], {nq.sid(done)}, BOARD, NOW)
+        self.assertEqual([r["title"] for r in rows], ["Huang grilled"])
+        self.assertEqual(rows[0]["signs"]["NVDA"]["signal_label"], "между")
+        self.assertEqual(rows[0]["n"], 3)
+
+    def test_digest_breadth_and_window(self):
+        rows = nq.digest([story("Wide", ["a", "b", "c"]), story("Single", ["a"]),
+                          story("Stale", ["a", "b"], seen="2026-11-30T10:00+00:00")], BOARD, NOW, 18)
+        self.assertEqual([r["title"] for r in rows], ["Wide"])
+
+    def test_publish_dry_needs_text(self):
+        import io
+        sys.stdin = io.StringIO("")
+        with self.assertRaises(SystemExit):
+            nq.main(["publish", "--ids", "x", "--dry"])
+        sys.stdin = io.StringIO("Текст")
+        self.assertEqual(nq.main(["publish", "--ids", "x", "--dry"]), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

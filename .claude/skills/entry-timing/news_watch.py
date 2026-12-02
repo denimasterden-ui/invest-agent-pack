@@ -166,6 +166,16 @@ def merge(stories, key, item, now, primary=False):
     return s
 
 
+def anchors(queries):
+    """Якоря бумаги — фразы в кавычках и голые слова её запросов (кроме OR/stock/shares).
+    В узком окне (when:2h) Google матчит тело статьи: без якоря в заголовке сюжет не про бумагу."""
+    out = []
+    for q in queries:
+        out += [p.lower() for p in re.findall(r'"([^"]+)"', q)]
+        out += [w.lower() for w in re.sub(r'"[^"]*"', " ", q).split() if w.lower() not in ("or", "and", "stock", "shares")]
+    return list(dict.fromkeys(out))
+
+
 def poll(when="1d", now=None, fetcher=fetch, part=(0, 1)):
     """part=(k, n): опросить только k-ю из n частей запросов Google (ротация — меньше запросов за прогон)."""
     now = now or datetime.now(timezone.utc)
@@ -182,6 +192,7 @@ def poll(when="1d", now=None, fetcher=fetch, part=(0, 1)):
     jobs += [(k, url, True, "первоисточник") for k, url in watch.get("primary", {}).items()]
     n = int(when[:-1])
     horizon = now - (timedelta(hours=n) if when.endswith("h") else timedelta(days=n))
+    anchor = {k: anchors(qs) for k, qs in watch["tickers"].items()}
     for key, url, primary, src in jobs:
         try:
             items = parse(fetcher(url), src)
@@ -190,6 +201,8 @@ def poll(when="1d", now=None, fetcher=fetch, part=(0, 1)):
             continue
         for it in items:
             if it["published"] and it["published"] < horizon:
+                continue
+            if not primary and key in anchor and not any(re.search(rf"\b{re.escape(a)}\b", it["title"].lower()) for a in anchor[key]):
                 continue
             s = merge(stories, key, it, now, primary)
             if s:
@@ -288,13 +301,16 @@ def main(argv):
     print(f"новых сюжетов: {len(new)}" + (f" · ошибки лент: {', '.join(errors)}" if errors else ""))
     for s in sorted(new, key=lambda s: (not s["primary"], -len(s["sources"])))[:20]:
         print(f"- [{'/'.join(s['keys'])}] {s['title']} ({len(s['sources'])} ист.)")
-    if "--push" in argv:
+    # --queue: срочное только помечается в очередь (публикует Claude через news_queue.py, когда Денис онлайн);
+    # --push: старый прямой пуш английских заголовков в Telegram.
+    if "--push" in argv or "--queue" in argv:
         now = datetime.now(timezone.utc)
         stories = load_stories(now)
         hot = urgent(stories, now)
         STORIES.write_text(json.dumps(stories, ensure_ascii=False))
-        print(f"срочных: {len(hot)}")
-        push(hot)
+        print(f"срочных: {len(hot)}" + (" → в очередь" if "--queue" in argv else ""))
+        if "--push" in argv:
+            push(hot)
     return 0
 
 

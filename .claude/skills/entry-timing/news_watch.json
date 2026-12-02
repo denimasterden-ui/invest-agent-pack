@@ -6,7 +6,7 @@
     ],
     "GOOGL": [
       "\"Alphabet\" OR \"Google\" stock",
-      "\"DeepMind\" OR \"Gemini\""
+      "\"Google Gemini\" OR \"DeepMind\""
     ],
     "META": [
       "\"Meta Platforms\" OR \"Meta\" stock"
@@ -30,7 +30,7 @@
       "\"Oracle\" stock"
     ],
     "DELL": [
-      "\"Dell\" stock"
+      "\"Dell Technologies\" OR \"Dell\" stock"
     ],
     "NBIS": [
       "\"Nebius\""
@@ -51,7 +51,7 @@
       "\"MercadoLibre\""
     ],
     "ERO": [
-      "\"Ero Copper\" OR copper supply"
+      "\"Ero Copper\" OR \"copper price\" OR \"copper supply\""
     ],
     "QXO": [
       "\"QXO\""

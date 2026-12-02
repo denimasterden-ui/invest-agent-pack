@@ -13,6 +13,8 @@ CRON_MINUTES, CRON_HOURS_UTC = (7, 37), range(13, 22)   # crontab: 7,37 13-21 * 
 OPEN, CUTOFF = time(9, 30), time(16, 40)                  # regime_cron.sh пропускает всё вне этого окна
 REGIME_JSON = Path("/opt/invest-regime/regime.json")
 HISTORY = Path("/root/.cache/invest-regime/history.jsonl")
+BOARD_JSON = Path("/opt/invest-regime/board.json")         # watch_board.py из news_cron.sh
+WATCHLIST_JSON = Path("/opt/invest-regime/watchlist.json")  # мастер-список наблюдения (правка — scp из чата)
 GRACE = timedelta(minutes=10)                             # прогон идёт до ~5 мин; позже — считаем, что не прошёл
 
 
@@ -100,6 +102,31 @@ def build_server():
               annotations=ro)
     def regime_schedule() -> dict:
         return {"rows": schedule(datetime.now(timezone.utc), read_history())}
+
+    @srv.tool(description="Наблюдаемые бумаги: цена, сигнал по меткам (вход/слом/между), лента детектора за 24 ч.",
+              annotations=ro)
+    def watch_tickers() -> dict:
+        b = json.loads(BOARD_JSON.read_text())
+        return {"rows": [dict(r, as_of=b["as_of"]) for r in b["tickers"]]}
+
+    @srv.tool(description="Очередь срочного детектора (ещё не опубликовано) с признаками бумаг: метки, Base, P/IV15. "
+                          "Заголовки на английском — перевод и разбор делает Claude.", annotations=ro)
+    def news_queue() -> dict:
+        import news_queue as nq
+        board = json.loads(BOARD_JSON.read_text())
+        stories = json.loads(nq.STORIES.read_text()) if nq.STORIES.exists() else []
+        done = set(json.loads(nq.PUBLISHED.read_text())) if nq.PUBLISHED.exists() else set()
+        return {"rows": nq.pending(stories, done, board, datetime.now(timezone.utc))}
+
+    @srv.tool(description="Мастер-список наблюдения: {groups: {группа: [тикеры]}} — общий для пульта, call-screen и задач.",
+              annotations=ro)
+    def watchlist() -> dict:
+        return json.loads(WATCHLIST_JSON.read_text())
+
+    @srv.tool(description="Метки уровней: правило, цена, расстояние, зона (взят/сломан/ждёт), был ли пуш, план.",
+              annotations=ro)
+    def watch_levels() -> dict:
+        return {"rows": json.loads(BOARD_JSON.read_text())["levels"]}
 
     return srv
 
