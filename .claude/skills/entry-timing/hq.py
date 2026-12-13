@@ -1,0 +1,224 @@
+"""Штаб (платформа v3, этап 0): макро → гипотезы → стратегия → команды ВХОД / ВЫХОД / ПЕРЕСЧЁТ.
+
+Читает пульт (regime.json, пишет market_regime.py --json) и закрытия своих тикеров, правила — hq.json.
+Ничего не исполняет: команда — это сигнал Денису. Проект — reports/2026-12-13-platform-design.md.
+
+Запуск:  "$INVEST_PY" .claude/skills/entry-timing/hq.py [--regime PATH]
+Позиции (Денис отмечает вход) — ~/.cache/invest-regime/positions.json:
+  [{"ticker": "AVGO", "strategy": "strong", "instrument": "спред 350/400", "expiry": "2027-01-15"}]
+"""
+import json
+import os
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+import yfinance as yf
+
+from market_regime import ET, session_closed
+
+CONFIG = Path(__file__).with_name("hq.json")
+REGIME = Path(os.environ.get("HQ_REGIME", Path(__file__).with_name("regime.json")))
+CACHE = Path.home() / ".cache" / "invest-regime"
+POSITIONS, STATE, JOURNAL = CACHE / "positions.json", CACHE / "hq_state.json", CACHE / "hq_journal.jsonl"
+OPS = {">": lambda a, b: a > b, "<": lambda a, b: a < b}
+
+
+def tickers(node):
+    """Все тикеры, которые нужны условиям и корзинам конфига."""
+    if isinstance(node, dict):
+        own = [node["ticker"]] if "ticker" in node else list(node.get("ratio", []))
+        return own + [t for v in node.values() for t in tickers(v)]
+    return [t for v in node for t in tickers(v)] if isinstance(node, list) else []
+
+
+def closes(d, closed):
+    """Закрытия, ставшие окончательными: пока сессия идёт, сегодняшний бар — не закрытие."""
+    s = d.Close.dropna()
+    return s if closed or s.index[-1].date() < datetime.now(ET).date() else s.iloc[:-1]
+
+
+class Ctx:
+    """Всё, что видит прогон: лампы пульта, цены, серии прогонов (для runs)."""
+    def __init__(self, rows, prices, closed, streak):
+        self.lamps = {r["name"]: r["status"] for r in rows}
+        self.regime = {r["track"]: r.get("regime") for r in rows}
+        self.prices, self.closed, self.streak, self.seen = prices, closed, streak, {}
+
+    def value(self, c):
+        if "ratio" in c:
+            a, b = (self.series(t, c) for t in c["ratio"])
+            return float(a.iloc[-1] / b.iloc[-1])
+        return float(self.series(c["ticker"], c).iloc[-1])
+
+    def series(self, t, c):
+        return self.prices[t].Close.dropna() if c.get("basis") == "live" else closes(self.prices[t], self.closed)
+
+    def ok(self, c):
+        """(выполнено, подпись). runs: N — держится N прогонов подряд (гистерезис)."""
+        if "any" in c:
+            raw = any(self.ok(x)[0] for x in c["any"])
+        elif "fact" in c:
+            raw = bool(c["fact"])
+        elif "lamp" in c:
+            want = c["is"] if isinstance(c["is"], list) else [c["is"]]
+            name = c["lamp"]
+            st = [s for k, s in self.lamps.items() if (k.startswith(name[:-1]) if name.endswith("*") else k == name)]
+            raw = any(s in want for s in st)
+        elif "track_regime" in c:
+            raw = self.regime.get(c["track_regime"]) == c["is"]
+        elif "entry" in c:
+            raw = self.regime.get("Вход: лопаты") in c["entry"]
+        else:
+            v = self.value(c)
+            ref = c.get("value")
+            if "ref" in c:
+                t = c["ticker"]
+                ref = float(closes(self.prices[t], self.closed).rolling(int(c["ref"][2:])).mean().iloc[-1])
+            raw = OPS[c["op"]](v, ref)
+        if c.get("runs", 1) > 1:
+            n = self.streak.get(c["label"], 0) + 1 if raw else 0
+            self.seen[c["label"]] = n
+            return n >= c["runs"], c["label"]
+        return raw, c["label"]
+
+
+def judge(h, ctx):
+    """Статус гипотезы: отменена / подтверждена / k из n."""
+    fr = [ctx.ok(c) for c in h["for"]]
+    ag = [ctx.ok(c) for c in h.get("against", [])]
+    k, n = sum(ok for ok, _ in fr), len(fr)
+    cancel = [lab for ok, lab in ag if ok]
+    status = "отменена" if cancel else "подтверждена" if k == n else f"{k}/{n}"
+    return {"id": h["id"], "name": h["name"], "prob": h["prob"], "group": h.get("group"), "k": k, "n": n,
+            "status": status, "yes": [lab for ok, lab in fr if ok], "no": [lab for ok, lab in fr if not ok], "cancel": cancel}
+
+
+def budget(cfg, ctx):
+    for r in cfg["rules"]:
+        if all(ctx.ok(c)[0] for c in r["when"]):
+            return r["name"], r["why"]
+
+
+def trading_days_left(expiry, today):
+    return int(np.busday_count(today, expiry))
+
+
+def run(cfg, rows, prices, positions, state, now, closed):
+    ctx = Ctx(rows, prices, closed, state.get("streak", {}))
+    bud, why = budget(cfg["budget"], ctx)
+    levels = cfg["budget"]["levels"]
+    hyps = {h["id"]: judge(h, ctx) for h in cfg["hypotheses"]}
+    groups = {}
+    for h in hyps.values():
+        if h["group"] and h["status"] != "отменена":
+            groups.setdefault(h["group"], []).append(h)
+    leaders = {g: max(hs, key=lambda h: (h["k"] / h["n"], h["prob"]))["id"] for g, hs in groups.items()}
+
+    want, prelim = {}, []   # want: ключ команды → текст (активные сейчас)
+    lock_now = ctx.regime.get("Вход: лопаты")
+    for s in cfg["strategies"]:
+        basis = hyps[s["basis"]]
+        lock_open = lock_now in s["open_lock"]
+        allowed = levels.index(bud) >= levels.index(s["min_budget"]) and lock_open and basis["status"] != "отменена"
+        held = {p["ticker"]: p for p in positions if p.get("strategy") == s["id"]}
+        for t, lv in s["basket"].items():
+            c = float(closes(prices[t], closed).iloc[-1])
+            live = float(prices[t].Close.dropna().iloc[-1])
+            if t not in held:
+                if allowed and c > lv["trigger"]:
+                    want[f"ВХОД|{t}"] = (f"ВХОД {t} · «{s['name']}»: закрытие {c:.2f} > триггер {lv['trigger']:g} · "
+                                         f"бюджет {bud} → {cfg['budget']['instrument'][bud]} · слом {lv['fail']:g}")
+                elif allowed and live > lv["trigger"] and not closed:
+                    prelim.append(f"{t} {live:.2f} выше триггера {lv['trigger']:g} внутри дня — ВХОД решит закрытие")
+                continue
+            p = held[t]
+            n = state.get("streak", {}).get(f"{s['id']}: замок закрыт", 0) + 1 if not lock_open else 0
+            ctx.seen[f"{s['id']}: замок закрыт"] = n
+            reasons = []
+            if c < lv["fail"]:
+                reasons.append(f"слом: закрытие {c:.2f} < {lv['fail']:g}")
+            if n >= 2:
+                reasons.append(f"замок закрыт 2 прогона ({lock_now})")
+            if basis["status"] == "отменена":
+                reasons.append(f"гипотеза «{basis['name']}» отменена: {', '.join(basis['cancel'])}")
+            if p.get("expiry") and trading_days_left(p["expiry"], now.date()) <= s["time_stop_days"]:
+                reasons.append(f"срок: до экспирации {p['expiry']} ≤ {s['time_stop_days']} торг. дней")
+            if levels.index(bud) < levels.index(s["min_budget"]):
+                reasons.append(f"бюджет риска {bud}: {why}")
+            if reasons:
+                want[f"ВЫХОД|{t}"] = f"ВЫХОД {t} ({p.get('instrument', 'позиция')}) · " + " · ".join(reasons)
+
+    for e in cfg["events"]:
+        at = datetime.fromisoformat(e["at"]).replace(tzinfo=ET)
+        if now >= at + timedelta(minutes=30) and e["id"] not in state.get("recalc", []):
+            exp = " · ".join(f"{hyps[k]['name'] if k in hyps else k}: {v}" for k, v in e["expects"].items())
+            want[f"ПЕРЕСЧЁТ|{e['id']}"] = f"ПЕРЕСЧЁТ · {e['label']} вышел — сверить: {exp}"
+
+    active = set(state.get("active", []))
+    commands = [txt for key, txt in want.items() if key not in active]   # новая команда — один раз за эпизод
+    changes = [f"Маршрут: лидер {hyps[state['leaders'][g]]['name']} → {hyps[l]['name']}"
+               for g, l in leaders.items() if state.get("leaders", {}).get(g) not in (None, l)]
+    changes += [f"{h['name']}: {state['hyps'][i]} → {h['status']}" for i, h in hyps.items()
+                if state.get("hyps", {}).get(i) not in (None, h["status"]) and "отменена" in (state["hyps"][i], h["status"])]
+    upcoming = [e for e in cfg["events"] if datetime.fromisoformat(e["at"]).replace(tzinfo=ET) > now]
+    new_state = {"active": sorted(want), "leaders": leaders, "hyps": {i: h["status"] for i, h in hyps.items()},
+                 "streak": ctx.seen, "budget": bud, "ts": now.isoformat(timespec="minutes"),
+                 "recalc": sorted(set(state.get("recalc", [])) | {k.split("|")[1] for k in want if k.startswith("ПЕРЕСЧЁТ")})}
+    return {"budget": bud, "why": why, "hyps": hyps, "leaders": leaders, "commands": commands, "changes": changes,
+            "prelim": prelim, "next": upcoming[0] if upcoming else None, "state": new_state,
+            "regime": ctx.regime, "positions": positions}
+
+
+def board(r, now):
+    fin = r["regime"].get("Финусловия") or "—"
+    lines = [f"Штаб {now:%d.%m %H:%M} ET",
+             f"Макро: финусловия {fin} · замок {r['regime'].get('Вход: лопаты') or '—'} · бюджет: {r['budget']} ({r['why']})"]
+    if r["commands"]:
+        lines += ["КОМАНДЫ:"] + [f"  ▶ {c}" for c in r["commands"]]
+    lines += [f"  ⏳ {p}" for p in r["prelim"]]
+    lines.append("Гипотезы:")
+    for h in r["hyps"].values():
+        lead = " ← лидер" if r["leaders"].get(h["group"]) == h["id"] else ""
+        detail = f"против: {', '.join(h['cancel'])}" if h["cancel"] else f"нет: {', '.join(h['no']) or '—'}"
+        lines.append(f"  {h['name']} · {h['prob']}% · {h['status']}{lead} · {detail}")
+    if r["changes"]:
+        lines += ["Смены:"] + [f"  • {c}" for c in r["changes"]]
+    lines.append(f"Позиции: {', '.join(p['ticker'] for p in r['positions']) or 'нет'}")
+    if r["next"]:
+        lines.append(f"Следующий пересчёт: {r['next']['label']} {r['next']['at'].replace('T', ' ')} ET")
+    return "\n".join(lines)
+
+
+def main():
+    cfg = json.loads(CONFIG.read_text())
+    rpath = Path(sys.argv[sys.argv.index("--regime") + 1]) if "--regime" in sys.argv else REGIME
+    rows = json.loads(rpath.read_text())["rows"]
+    ts = sorted(set(tickers(cfg["hypotheses"]) + tickers(cfg["budget"])
+                    + [t for s in cfg["strategies"] for t in s["basket"]]))
+    prices = {t: yf.Ticker(t).history(period="6mo") for t in ts}
+    for t in ts:   # Yahoo иногда рвёт соединение — один повтор
+        if prices[t].empty:
+            prices[t] = yf.Ticker(t).history(period="6mo")
+    positions = json.loads(POSITIONS.read_text()) if POSITIONS.exists() else []
+    state = json.loads(STATE.read_text()) if STATE.exists() else {}
+    now = datetime.now(ET)
+    r = run(cfg, rows, prices, positions, state, now, session_closed())
+    text = board(r, now)
+    print(text)
+    CACHE.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps(r["state"], ensure_ascii=False))
+    with JOURNAL.open("a") as f:
+        f.write(json.dumps({"ts": r["state"]["ts"], "budget": r["budget"], "commands": r["commands"], "changes": r["changes"],
+                            "hyps": {i: {k: h[k] for k in ("status", "k", "n", "prob")} for i, h in r["hyps"].items()},
+                            "leaders": r["leaders"]}, ensure_ascii=False) + "\n")
+    outbox = os.environ.get("TG_OUTBOX")
+    if outbox:
+        head = "🔔 КОМАНДЫ штаба" if r["commands"] else "Штаб — без команд"
+        Path(outbox).mkdir(parents=True, exist_ok=True)
+        (Path(outbox) / f"{now:%Y%m%dT%H%M}-2-hq.txt").write_text(f"{head}\n{text}")
+
+
+if __name__ == "__main__":
+    main()
