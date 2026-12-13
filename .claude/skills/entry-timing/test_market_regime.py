@@ -21,7 +21,8 @@ N = 260
 BASE = {"^GSPC": 7000, "^NDX": 25000, "^VIX": 30, "^VIX9D": 24.2, "^VIX3M": 20, "HYG": 76.4,
         "DX-Y.NYB": 104, "^TNX": 4.95, "^SOX": 8500, "SMH": 410, "SPY": 700, "NVDA": 135, "MU": 600,
         "DRAM": 34, "NBIS": 84, "CRWV": 40, "ANT": 87, "BIZD": 12, "GLD": 320, "RSP": 210, "IWD": 250,
-        "IWF": 103, "KRE": 69, "ORCL": 190, "APLD": 25, "OWL": 15, "LQD": 108}
+        "IWF": 103, "KRE": 69, "ORCL": 190, "APLD": 25, "OWL": 15, "LQD": 108,
+        "MRVL": 150, "COHR": 240, "VRT": 180, "DELL": 345, "AVGO": 330}
 
 
 def series(base, tail=()):
@@ -42,7 +43,7 @@ def curve_tail(values):
 
 
 class Base(unittest.TestCase):
-    def run_regime(self, overrides=None, state=None, capex=None, today=False, closed=False):
+    def run_regime(self, overrides=None, state=None, capex=None, today=False, closed=False, revenue=None):
         """overrides: {тикер: DataFrame или список close}. Возвращает (статусы по имени, stdout, rows)."""
         end = pd.Timestamp(mr.datetime.now(mr.ET).date()) if today else None   # последний бар = сегодня
         frames = {t: ohlc(series(v), end=end) for t, v in BASE.items()}
@@ -63,12 +64,16 @@ class Base(unittest.TestCase):
         capex_file = tmp / "capex.json"   # по умолчанию файла нет — тесты не зависят от живого capex_signals.json
         if capex is not None:
             capex_file.write_text(json.dumps(capex, ensure_ascii=False))
+        revenue_file = tmp / "revenue.json"   # по умолчанию файла нет
+        if revenue is not None:
+            revenue_file.write_text(json.dumps(revenue, ensure_ascii=False))
         buf = io.StringIO()
         with mock.patch.object(mr.yf, "Ticker", FakeTicker), \
                 mock.patch.object(mr, "STATE", tmp / "state.json"), \
                 mock.patch.object(mr, "JOURNAL", tmp / "journal.md"), \
                 mock.patch.object(mr, "HISTORY", tmp / "history.jsonl"), \
                 mock.patch.object(mr, "CAPEX_FILE", capex_file), \
+                mock.patch.object(mr, "REVENUE_FILE", revenue_file), \
                 mock.patch.object(mr, "session_closed", lambda: closed), \
                 mock.patch.object(sys, "argv", ["market_regime.py", "--json", str(out_json)]), \
                 mock.patch.dict("os.environ", {}, clear=False) as env, redirect_stdout(buf):
@@ -359,6 +364,114 @@ class TestTracksAndChanges(Base):
             f"{d}|{k}" for d, _ in mr.EVENTS for k in ("5d", "day"))}
         _, out, _ = self.run_regime({"^VIX": series(35)}, state=state)
         self.assertNotIn("CHANGED", out)
+
+
+
+class TestEntryTrack(Base):
+    """Трек «Вход: лопаты» (10.12.2026): макро-замок (финусловия 3/3 ИЛИ свежий гайд) + пробой бумаги."""
+    EASY = {"DX-Y.NYB": series(104, [106] * 20 + [104]), "^TNX": series(4.8), "^VIX9D": series(19)}  # 3/3
+
+    def lamp(self, rows, name):
+        return next(r for r in rows if r["name"].startswith(name))
+
+    def test_default_waits(self):
+        """BASE: 10y 4.95 ≥ 4.90, кривая 1.21, пробоев нет → ЖДЁМ, финусловия ≤1/3 → 🔴."""
+        st, out, rows = self.run_regime()
+        self.assertEqual(self.lamp(rows, "Финусловия ослабли")["status"], "off")
+        self.assertEqual(self.lamp(rows, "Гайд капекса подтвердил")["status"], "wait")
+        self.assertEqual(self.lamp(rows, "Пробой бумаг")["regime"], "ЖДЁМ")
+        self.assertIn("Вход: лопаты: ЖДЁМ — финусловия", out)
+
+    def test_fin_eased_without_breakout(self):
+        st, out, rows = self.run_regime(self.EASY)
+        self.assertEqual(self.lamp(rows, "Финусловия ослабли")["status"], "on")
+        self.assertIn("ЗАМОК ОТКРЫТ, ждём пробоя", out)
+
+    def test_open_on_fin_and_breakout(self):
+        st, out, rows = self.run_regime({**self.EASY, "MRVL": series(150, [170])})
+        self.assertEqual(self.lamp(rows, "Пробой бумаг")["status"], "on")
+        self.assertIn("выше триггера 1/5: MRVL", self.lamp(rows, "Пробой бумаг")["shown"])
+        self.assertIn("Вход: лопаты: ОТКРЫТ", out)
+
+    GUIDES = {"companies": [{"ticker": t, "what": "x", "status": "hold", "next_event": {"date": "2027-02-26", "label": "Q"}}
+                            for t in ("DELL", "AVGO", "TSM")]}
+
+    def test_guides_without_sector_reaction_wait(self):
+        """10.12: DELL/AVGO/TSM «держат», но SMH ниже 20д — гайды рынок не развернули → 🟡, замок закрыт."""
+        _, out, rows = self.run_regime({"MRVL": series(150, [170]), "SMH": series(440, [420])}, capex=self.GUIDES)
+        g = self.lamp(rows, "Гайд капекса подтвердил")
+        self.assertEqual(g["status"], "wait")
+        self.assertIn("держат DELL, AVGO, TSM", g["shown"])
+        self.assertIn("реакция SMH ✗", g["shown"])
+        self.assertIn("Вход: лопаты: ЖДЁМ", out)
+
+    def test_guides_with_sector_reaction_open(self):
+        """SMH закрылся выше 20д после гайдов → 🟢, с пробоем MRVL — ОТКРЫТ."""
+        _, out, rows = self.run_regime({"MRVL": series(150, [170]), "SMH": series(410, [450])}, capex=self.GUIDES)
+        self.assertEqual(self.lamp(rows, "Гайд капекса подтвердил")["status"], "on")
+        self.assertIn("Вход: лопаты: ОТКРЫТ — финусловия 0/3 · гайд +DELL,AVGO,TSM", out)
+
+    def test_fresh_cut_blocks_guide(self):
+        capex = {"companies": [
+            {"ticker": "MU", "what": "x", "status": "hold", "next_event": {"date": "2027-03-20", "label": "FQ2"}},
+            {"ticker": "ORCL", "what": "x", "status": "cut", "next_event": {"date": "2027-03-10", "label": "FQ3"}}]}
+        _, out, rows = self.run_regime({"MRVL": series(150, [170]), "SMH": series(410, [450])}, capex=capex)
+        self.assertEqual(self.lamp(rows, "Гайд капекса подтвердил")["status"], "off")
+        self.assertIn("Вход: лопаты: ЖДЁМ", out)
+
+    def test_state_change_fires_and_history_keeps_mvp_input(self):
+        _, out, _ = self.run_regime({**self.EASY, "MRVL": series(150, [170])}, state={"entry": "ЖДЁМ"})
+        self.assertIn("CHANGED: Вход: лопаты ЖДЁМ → ОТКРЫТ", out)
+        h = json.loads((Path(self.tmp.name) / "history.jsonl").read_text().splitlines()[-1])
+        self.assertNotIn("Вход: лопаты", h["regimes"])
+        self.assertFalse(any(k.startswith("Финусловия ослабли") for k in h["lamps"]))
+        self.assertEqual(h["entry"]["state"], "ОТКРЫТ")
+
+
+class TestRevenueTrack(Base):
+    """Трек «Доход ИИ» (10.12.2026): новая волна дохода у платящих — третий ключ замка «Вход: лопаты»."""
+    def rev(self, **st):
+        return {"items": [{"name": n, "what": "x", "status": v, "next_event": {"date": "2027-01-27", "approx": True, "label": "Q4"}}
+                          for n, v in st.items()]}
+
+    def lamp(self, rows, name):
+        return next(r for r in rows if r["name"].startswith(name))
+
+    def test_no_file_no_lamps(self):
+        st, out, _ = self.run_regime()
+        self.assertFalse(any(k.startswith("Доход ИИ · ") for k in st))
+        self.assertIn("Доход ИИ: волна 0/0, разочарований 0", out)
+
+    def test_wait_lamp_shows_next_event(self):
+        _, _, rows = self.run_regime(revenue=self.rev(META="wait"))
+        r = self.lamp(rows, "Доход ИИ · META")
+        self.assertEqual(r["status"], "wait")
+        self.assertIn("ждём ~27.01 Q4", r["shown"])
+
+    def test_wave_with_sector_reaction_opens(self):
+        _, out, rows = self.run_regime({"MRVL": series(150, [170]), "SMH": series(410, [450])},
+                                       revenue=self.rev(META="wave", GOOGL="wait"))
+        self.assertEqual(self.lamp(rows, "Доход ИИ подтвердил")["status"], "on")
+        self.assertIn("Доход ИИ: волна 1/2: META, разочарований 0", out)
+        self.assertIn("Вход: лопаты: ОТКРЫТ — финусловия 0/3 · гайд — · доход +META · пробоев 1/5", out)
+
+    def test_wave_without_reaction_waits(self):
+        _, out, rows = self.run_regime({"MRVL": series(150, [170]), "SMH": series(440, [420])}, revenue=self.rev(META="wave"))
+        self.assertEqual(self.lamp(rows, "Доход ИИ подтвердил")["status"], "wait")
+        self.assertIn("Вход: лопаты: ЖДЁМ", out)
+
+    def test_miss_blocks_revenue_key(self):
+        _, out, rows = self.run_regime({"MRVL": series(150, [170]), "SMH": series(410, [450])},
+                                       revenue=self.rev(META="wave", OpenAI="miss"))
+        self.assertEqual(self.lamp(rows, "Доход ИИ подтвердил")["status"], "off")
+        self.assertIn("Вход: лопаты: ЖДЁМ", out)
+
+    def test_change_fires_and_history_excludes_side_tracks(self):
+        _, out, _ = self.run_regime(revenue=self.rev(META="wave"), state={"lights": {"Доход ИИ · META": "wait"}})
+        self.assertIn("CHANGED: Доход ИИ · META 🟡 → 🟢", out)
+        h = json.loads((Path(self.tmp.name) / "history.jsonl").read_text().splitlines()[-1])
+        self.assertFalse(any(k.startswith("Доход ИИ") for k in h["lamps"]))
+        self.assertIn("Доход ИИ · META", h["entry"]["lamps"])
 
 
 if __name__ == "__main__":

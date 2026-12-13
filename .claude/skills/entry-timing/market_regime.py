@@ -66,6 +66,17 @@ CAPEX_FILE = Path(__file__).with_name("capex_signals.json")
 # Кредит стройки ИИ (разбор «Mark to Swap» 28.11.2026): CDS гарантов (ORCL 316 б.п., CRWV 1 145) не видны в HYG/CDX.
 # Котировок CDS нет → прокси: корзина плательщиков/кредиторов стройки + HY против IG. События — вручную в CAPEX_FILE["credit"].
 BUILD_CREDIT = ["ORCL", "CRWV", "APLD", "OWL"]
+# Стратегия 10.12.2026 «лопаты»: бумаги с накоплением (call-screen) берём на пробое, но только когда открыт
+# макро-замок — гайд капекса подтвердил ИЛИ финусловия ослабли. Триггеры пробоя — как *-trigger в levels.json.
+# Трек живёт отдельно от regimes/lamps в history.jsonl: их читает MVP-движок (эксперимент до 17.12).
+ENTRY = "Вход: лопаты"
+# Тезис 10.12.2026: рынок развернёт не капекс поставщиков, а новый доход от ИИ у платящих и финансирование не в долг.
+# Вердикты ведутся вручную после отчётов: status wave = новая волна (🟢), miss = разочарование (🔴), иначе ждём (🟡).
+REV = "Доход ИИ"
+REVENUE_FILE = Path(__file__).with_name("ai_revenue.json")
+SIDE = (ENTRY, REV)   # треки вне regimes/lamps истории (их читает MVP)
+SHOVELS = {"MRVL": 165.8, "COHR": 276.8, "VRT": 188.0, "DELL": 360.7, "AVGO": 346.1}
+T += [t for t in SHOVELS if t not in T]
 
 
 def lamp(track, name, value, fmt, green_dir, green_at, red_if, rule):
@@ -77,9 +88,9 @@ def lamp(track, name, value, fmt, green_dir, green_at, red_if, rule):
             "status": status, "green_at": round(green_at, 4), "to_green_pct": to_green, "gap_unit": "%", "rule": rule}
 
 
-def check(name, value, shown, ok, bad, rule):
+def check(name, value, shown, ok, bad, rule, track=HYP):
     """Лампа гипотезы: 🟢 условие выполнено, 🔴 противоположное, 🟡 между."""
-    return {"track": HYP, "name": name, "value": round(value, 4), "shown": shown,
+    return {"track": track, "name": name, "value": round(value, 4), "shown": shown,
             "status": "on" if ok else "off" if bad else "wait", "green_at": 0, "to_green_pct": 0.0,
             "gap_unit": "", "rule": rule}
 
@@ -103,6 +114,24 @@ def capex_rows():
             shown += f" · {n['date'][8:10]}.{n['date'][5:7]} ({n['tone']}) {n['text']}"
         st = {"hold": "on", "cut": "off"}.get(c.get("status"), "wait")
         out.append({"track": HYP, "name": f"Ф2·гайд · {c['ticker']}", "value": 0, "shown": shown, "status": st,
+                    "green_at": 0, "to_green_pct": 0.0, "gap_unit": "", "rule": c["what"]})
+    return out
+
+
+def revenue_rows():
+    """Лампы «Доход ИИ · …» из ai_revenue.json; нет файла — нет ламп."""
+    if not REVENUE_FILE.exists():
+        return []
+    out = []
+    for c in json.loads(REVENUE_FILE.read_text())["items"]:
+        ev = c.get("next_event")
+        shown = c.get("verdict") or (f"ждём {'~' if ev.get('approx') else ''}{ev['date'][8:10]}.{ev['date'][5:7]} {ev['label']}"
+                                     if ev else "ждём")
+        if c.get("news"):
+            n = max(c["news"], key=lambda x: x["date"])
+            shown += f" · {n['date'][8:10]}.{n['date'][5:7]} ({n['tone']}) {n['text']}"
+        st = {"wave": "on", "miss": "off"}.get(c.get("status"), "wait")
+        out.append({"track": REV, "name": f"{REV} · {c['name']}", "value": 0, "shown": shown, "status": st,
                     "green_at": 0, "to_green_pct": 0.0, "gap_unit": "", "rule": c["what"]})
     return out
 
@@ -281,7 +310,48 @@ def main():
         check("Ф2·2007 · HY против IG (HYG/LQD)", float(hl.iloc[-1]), f"{float(hl.iloc[-1]):.4f} · 20д-мин. {float(hl.iloc[-21:-1].min()):.4f}",
               *above_lo(hl), "🟢 HY не хуже IG (выше 20д) · 🔴 ниже 20д-минимума — спред HY расширяется"),
     ]
-    rows += capex_rows() + credit_rows()
+    rows += capex_rows() + credit_rows() + revenue_rows()
+    # Трек «Вход: лопаты»: макро-замок (финусловия ИЛИ гайд) + пробой хотя бы одной бумаги.
+    fx = [(last["DX-Y.NYB"] < hi20("DX-Y.NYB"), f"DXY {last['DX-Y.NYB']:.2f} {'<' if last['DX-Y.NYB'] < hi20('DX-Y.NYB') else '≥'} {hi20('DX-Y.NYB'):.2f}"),
+          (last["^TNX"] < 4.90, f"10y {last['^TNX']:.2f}% {'<' if last['^TNX'] < 4.90 else '≥'} 4.90%"),
+          (v9v3 < 1.0, f"кривая VIX {v9v3:.2f} {'<' if v9v3 < 1.0 else '≥'} 1.0")]
+    n_fx = sum(ok for ok, _ in fx)
+    comp = json.loads(CAPEX_FILE.read_text())["companies"] if CAPEX_FILE.exists() else []
+    holds = [c["ticker"] for c in comp if c.get("status") == "hold"]
+    cuts = [c["ticker"] for c in comp if c.get("status") == "cut"]
+    smh_on = next(r for r in rows if r["name"] == "SMH")["status"] == "on"   # сектор отреагировал на гайды
+    guide_on = bool(holds) and not cuts and smh_on
+    waves = [r["name"].split(" · ", 1)[1] for r in rows if r["track"] == REV and r["status"] == "on"]
+    misses = [r["name"].split(" · ", 1)[1] for r in rows if r["track"] == REV and r["status"] == "off"]
+    rev_on = bool(waves) and not misses and smh_on
+    above = [t for t, p in SHOVELS.items() if last[t] > p]
+    above20 = sum(last[t] > ma(t, 20) for t in SHOVELS)
+    rows += [
+        check("Финусловия ослабли (DXY · 10y · кривая VIX)", n_fx, f"{n_fx}/3: " + " · ".join(s for _, s in fx),
+              n_fx == 3, n_fx <= 1, "🟢 все три: DXY ниже 20д-максимума, 10y ниже 4.90%, кривая VIX 9д/3м ниже 1.0 · "
+              "🟡 два из трёх · 🔴 выполнено ≤1", ENTRY),
+        check("Гайд капекса подтвердил", len(holds) - len(cuts),
+              f"держат {', '.join(holds) or '—'} · режут {', '.join(cuts) or '—'} · реакция SMH "
+              f"{'✓' if smh_on else '✗'} ${last['SMH']:.2f} к 20д ${ma('SMH', 20):.2f}",
+              guide_on, bool(cuts), "Вердикты Ф2·гайд + реакция сектора: 🟢 есть «держат», нет «режут» и SMH выше 20д "
+              "(гайд сломал настроение) · 🟡 гайды есть, рынок не развернулся · 🔴 кто-то режет", ENTRY),
+        check("Доход ИИ подтвердил", len(waves) - len(misses),
+              f"волна {', '.join(waves) or '—'} · разочарование {', '.join(misses) or '—'} · реакция SMH {'✓' if smh_on else '✗'}",
+              rev_on, bool(misses), "Трек «Доход ИИ» + реакция сектора: 🟢 есть новая волна, нет разочарований и SMH выше 20д · "
+              "🟡 ждём или рынок не развернулся · 🔴 у кого-то разочарование", ENTRY),
+        check("Пробой бумаг (MRVL/COHR/VRT/DELL/AVGO)", len(above),
+              f"выше триггера {len(above)}/{len(SHOVELS)}{': ' + ', '.join(above) if above else ''} · выше 20д {above20}/{len(SHOVELS)} · "
+              + ", ".join(f"{t} {last[t]:.1f}/{p:g}" for t, p in SHOVELS.items()),
+              bool(above), not above and above20 < len(SHOVELS) / 2,
+              "🟢 хотя бы одна выше своего триггера пробоя (внутри дня — предварительно, вход по закрытию в стороже) · "
+              "🟡 пробоев нет, большинство выше 20д · 🔴 пробоев нет, большинство ниже 20д", ENTRY),
+    ]
+    macro = n_fx == 3 or guide_on or rev_on
+    n_rev = sum(r["track"] == REV for r in rows)
+    rev_line = f"{REV}: волна {len(waves)}/{n_rev}{': ' + ', '.join(waves) if waves else ''}, разочарований {len(misses)}"
+    entry = "ОТКРЫТ" if macro and above else "ЗАМОК ОТКРЫТ, ждём пробоя" if macro else "ЖДЁМ"
+    entry_line = (f"{ENTRY}: {entry} — финусловия {n_fx}/3 · гайд {'+' + ','.join(holds) if holds else '—'}"
+                  f"{' −' + ','.join(cuts) if cuts else ''}{' (SMH ✗ — рынок не развернулся)' if holds and not smh_on else ''} · доход {'+' + ','.join(waves) if waves else '—'}{' −' + ','.join(misses) if misses else ''} · пробоев {len(above)}/{len(SHOVELS)}")
     if curve_stale:
         for r in rows:
             if "кривая" in r["name"].lower() or "пик паники" in r["name"]:
@@ -314,6 +384,14 @@ def main():
     for r in rows:
         if r["track"] == HYP:
             print(f"  {icon[r['status']]} {r['name']}: {r['shown']}")
+    print(rev_line)
+    for r in rows:
+        if r["track"] == REV:
+            print(f"  {icon[r['status']]} {r['name']}: {r['shown']}")
+    print(entry_line)
+    for r in rows:
+        if r["track"] == ENTRY:
+            print(f"  {icon[r['status']]} {r['name']}: {r['shown']}")
 
     changed = []
     prev = json.loads(STATE.read_text()) if STATE.exists() else {}
@@ -330,6 +408,8 @@ def main():
     for track, reg in regimes.items():
         if prev.get("regimes", {}).get(track) not in (None, reg):
             changed.append(f"{track} {prev['regimes'][track]} → {reg}")
+    if prev.get("entry") not in (None, entry):
+        changed.append(f"{ENTRY} {prev['entry']} → {entry}")
     for name, st in lights.items():
         if prev.get("lights", {}).get(name) not in (None, st):
             old = prev["lights"][name]
@@ -337,15 +417,17 @@ def main():
     for c in changed:
         print(f"CHANGED: {c}")
     STATE.parent.mkdir(parents=True, exist_ok=True)
-    STATE.write_text(json.dumps({"regimes": regimes, "lights": lights, "warned": sorted(warned),
+    STATE.write_text(json.dumps({"regimes": regimes, "entry": entry, "lights": lights, "warned": sorted(warned),
                                  "ts": now_et.isoformat()}, ensure_ascii=False))
     counts = " | ".join(f"{t} {regimes[t]} {sum(r['status'] == 'on' for r in rows if r['track'] == t)}/"
-                        f"{sum(r['track'] == t for r in rows)}" for t in (FIN, AI)) + f"\n{HYP}: {hyp}"
+                        f"{sum(r['track'] == t for r in rows)}" for t in (FIN, AI)) + f"\n{HYP}: {hyp}\n{rev_line}\n{entry_line}"
     with JOURNAL.open("a") as f:
         f.write(f"- {now_et:%Y-%m-%d %H:%M} ET | {counts}" + "".join(f"\n  - {c}" for c in changed) + "\n")
     with HISTORY.open("a") as f:
         f.write(json.dumps({"ts": now_et.isoformat(timespec="minutes"), "regimes": regimes, "changed": changed,
-                            "lamps": {r["name"]: {"value": r["value"], "status": r["status"]} for r in rows}},
+                            "lamps": {r["name"]: {"value": r["value"], "status": r["status"]} for r in rows if r["track"] not in SIDE},
+                            "entry": {"state": entry, "lamps": {r["name"]: {"value": r["value"], "status": r["status"]}
+                                                                for r in rows if r["track"] in SIDE}}},
                            ensure_ascii=False) + "\n")
     # Пуш в Telegram при смене цвета — только если заданы TG_BOT_TOKEN и TG_CHAT_ID (на сервере).
     # TG_OUTBOX (сервер): отчёт ложится в ящик — его забирает «Пульс» Claude одним сообщением с новостями,
@@ -373,7 +455,7 @@ def main():
     if "--json" in sys.argv:
         stamp = now_et.strftime("%Y-%m-%d %H:%M ET")
         for r in rows:
-            r["regime"] = regimes.get(r["track"], hyp)
+            r["regime"] = entry if r["track"] == ENTRY else rev_line if r["track"] == REV else regimes.get(r["track"], hyp)
             r["as_of"] = stamp
         meta = [{"label": "Данные", "value": f"yfinance, {stamp}; дневные свечи + последняя цена"},
                 {"label": "market_regime.py", "value": Path(__file__).read_text(), "type": "code", "lang": "python"}]

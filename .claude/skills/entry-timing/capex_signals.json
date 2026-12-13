@@ -1,11 +1,11 @@
 {
- "updated": "2026-11-28",
+ "updated": "2026-12-10",
  "note": "status: hold/cut/wait. Цвет только по официальным гайдам и цифрам; новости — подпись с тоном.",
  "companies": [
   {
    "ticker": "TSM",
    "what": "Спрос на ИИ и капекс 2027: 🟢 продажи ≥ консенсуса, сильный гайд Q4/2027 · 🔴 промах или «digestion» · видимость 2028: 🟢 гайд/комментарий «рост ИИ в 2028», капекс 2027 выше 2026 · 🔴 «digestion» или 2028 «flat» · сейчас: Капекс 2026 $60–64B; на 2027 «too early», 2026–28 «significantly higher»; 2028 цифрой не дан",
-   "status": "wait",
+   "status": "hold",
    "next_event": {
     "date": "2026-12-10",
     "approx": true,
@@ -29,8 +29,15 @@
      "text": "Одобрено до $1B инвестиций в OpenAI и Anthropic",
      "tone": "+",
      "source": "https://www.macrumors.com/2026/11/11/tsmc-approves-ai-investment/"
+    },
+    {
+     "date": "2026-12-10",
+     "text": "Выручка за ноябрь T$561.9B, +64% г/г",
+     "tone": "+",
+     "source": "https://investor.tsmc.com/english/monthly-revenue"
     }
-   ]
+   ],
+   "verdict": "ноябрь T$561.9B, +64% г/г (TSMC) — спрос держит; квартальный гайд Q4/2027 ~14.01"
   },
   {
    "ticker": "ORCL",
@@ -239,12 +246,21 @@
   {
    "ticker": "AVGO",
    "what": "Сдвиг к заказным чипам: 🟢 ИИ-выручка FQ4 ≥ гайда $21.7B и гайд FY27 ≥$115B (FY28 $230B) подтверждён или поднят · 🔴 гайд FY27/FY28 снижен или «supply» сменилось на слабый спрос · видимость 2028: 🟢 FY28 $230B подтверждён контрактами/supply · 🔴 FY28 снижен или назван «aspirational» · сейчас: FY26 ИИ $58B; FY27 ~$115B (под него «secured supply»), FY28 ~$230B; Anthropic 1 ГВт 2026 → 5 ГВт 2027 → 10 ГВт 2028; 2028: FY28 ~$230B (без раскрытых контрактов)",
-   "status": "wait",
+   "status": "hold",
    "next_event": {
     "date": "2026-12-09",
     "approx": false,
     "label": "FQ4 FY26 + гайд FY27"
-   }
+   },
+   "verdict": "FQ4 FY26: ИИ ~$22.3B ≥ гайда $21.7B, гайд FQ1 выше консенсуса (Reuters); FY27 $125B — не подтв. (было $115B) · рынок продал: 345.7 → ~329",
+   "news": [
+    {
+     "date": "2026-12-09",
+     "text": "FQ4: ИИ ~$22.3B ≥ гайда, гайд FQ1 выше консенсуса; после отчёта до 345.7, откат к ~329",
+     "tone": "+",
+     "source": "https://investors.broadcom.com/news-releases/news-release-details/broadcom-inc-announce-fourth-quarter-and-fiscal-year-2026"
+    }
+   ]
   },
   {
    "ticker": "DELL",
