@@ -4,6 +4,10 @@
 Ничего не исполняет: команда — это сигнал Денису. Проект — reports/2026-12-13-platform-design.md.
 
 Запуск:  "$INVEST_PY" .claude/skills/entry-timing/hq.py [--regime PATH]
+Черновики вердиктов по лампам (после события с cards в hq.json; цвет ставит только Денис):
+  hq.py due                 # JSON: прошедшие события и их карточки без черновика — для задачи «Вердикт»
+  hq.py draft FILE          # записать черновики [{event, lamp, status, facts, verdict, news}] и напечатать сообщение
+  hq.py apply EVENT [LAMP]  # после «да» Дениса: перенести черновик в ai_revenue.json / capex_signals.json
 Позиции (Денис отмечает вход) — ~/.cache/invest-regime/positions.json:
   [{"ticker": "AVGO", "strategy": "strong", "instrument": "спред 350/400", "expiry": "2027-01-15"}]
 """
@@ -18,7 +22,14 @@ import yfinance as yf
 
 from market_regime import ET, session_closed
 
-CONFIG = Path(__file__).with_name("hq.json")
+HERE = Path(__file__).parent
+CONFIG = HERE / "hq.json"
+DRAFTS = HERE / "verdict_drafts.json"
+# Префикс имени лампы → файл ручных вердиктов, список, поле-имя, цвет по status.
+CARDS = {"Доход ИИ · ": ("ai_revenue.json", "items", "name", {"wave": "🟢", "miss": "🔴"}),
+         "Ф2·гайд · ": ("capex_signals.json", "companies", "ticker", {"hold": "🟢", "cut": "🔴"}),
+         "Ф2·2007 · событие · ": ("capex_signals.json", "credit", "name", {"ok": "🟢", "hit": "🔴"})}
+STATUSES = {"items": {"wave", "miss", "wait"}, "companies": {"hold", "cut", "wait"}, "credit": {"ok", "hit", "watch"}}
 REGIME = Path(os.environ.get("HQ_REGIME", Path(__file__).with_name("regime.json")))
 CACHE = Path.home() / ".cache" / "invest-regime"
 POSITIONS, STATE, JOURNAL = CACHE / "positions.json", CACHE / "hq_state.json", CACHE / "hq_journal.jsonl"
@@ -154,7 +165,8 @@ def run(cfg, rows, prices, positions, state, now, closed):
         at = datetime.fromisoformat(e["at"]).replace(tzinfo=ET)
         if now >= at + timedelta(minutes=30) and e["id"] not in state.get("recalc", []):
             exp = " · ".join(f"{hyps[k]['name'] if k in hyps else k}: {v}" for k, v in e["expects"].items())
-            want[f"ПЕРЕСЧЁТ|{e['id']}"] = f"ПЕРЕСЧЁТ · {e['label']} вышел — сверить: {exp}"
+            cards = f" · черновик: {', '.join(e['cards'])}" if e.get("cards") else ""
+            want[f"ПЕРЕСЧЁТ|{e['id']}"] = f"ПЕРЕСЧЁТ · {e['label']} вышел" + (f" — сверить: {exp}" if exp else "") + cards
 
     active = set(state.get("active", []))
     commands = [txt for key, txt in want.items() if key not in active]   # новая команда — один раз за эпизод
@@ -191,7 +203,101 @@ def board(r, now):
     return "\n".join(lines)
 
 
+def find_card(lamp, d):
+    """Лампа пульта → (путь, весь файл, карточка, список). Нет такой — KeyError."""
+    pre = next(p for p in CARDS if lamp.startswith(p))
+    fname, lst, key, _ = CARDS[pre]
+    data = json.loads((d / fname).read_text())
+    item = next((c for c in data[lst] if c[key] == lamp[len(pre):]), None)
+    if item is None:
+        raise KeyError(lamp)
+    return d / fname, data, item, lst
+
+
+def color(lamp, status):
+    return CARDS[next(p for p in CARDS if lamp.startswith(p))][3].get(status, "🟡")
+
+
+def due(cfg, drafts, now, d):
+    """Прошедшие события (+30 мин, как ПЕРЕСЧЁТ) и их карточки, по которым ещё нет черновика."""
+    out = []
+    for e in cfg["events"]:
+        if now < datetime.fromisoformat(e["at"]).replace(tzinfo=ET) + timedelta(minutes=30):
+            continue
+        cards = []
+        for lamp in e.get("cards", []):
+            if f"{e['id']}|{lamp}" not in drafts:
+                c = find_card(lamp, d)[2]
+                cards.append({"lamp": lamp, "what": c["what"], "status": c.get("status"), "verdict": c.get("verdict"),
+                              "news": c.get("news", [])[-3:]})
+        if cards:
+            out.append({"event": e["id"], "label": e["label"], "at": e["at"], "cards": cards})
+    return out
+
+
+def add_drafts(drafts, new, now, d):
+    """Проверить и записать черновики; статус — из словаря своего файла, у новости обязателен источник."""
+    for x in new:
+        lst = find_card(x["lamp"], d)[3]
+        if x["status"] not in STATUSES[lst]:
+            raise ValueError(f"{x['lamp']}: статус {x['status']} не из {sorted(STATUSES[lst])}")
+        if not x["news"].get("source"):
+            raise ValueError(f"{x['lamp']}: у новости нет источника")
+        drafts[f"{x['event']}|{x['lamp']}"] = {**x, "created": now.isoformat(timespec="minutes"), "applied": None}
+
+
+def apply(drafts, event, lamp, today, d):
+    """Перенести неприменённые черновики события (или одной лампы) в файлы вердиктов."""
+    done = []
+    for k, x in drafts.items():
+        if x["event"] != event or x["applied"] or (lamp and x["lamp"] != lamp):
+            continue
+        path, data, item, _ = find_card(x["lamp"], d)
+        item["status"], item["verdict"] = x["status"], x["verdict"]
+        item.setdefault("news", []).append(x["news"])
+        if x.get("next_event"):
+            item["next_event"] = x["next_event"]
+        data["updated"] = today.isoformat()
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n")
+        x["applied"] = today.isoformat()
+        done.append(k)
+    return done
+
+
+def draft_text(drafts, event, d):
+    """Одно сообщение в Telegram: черновики события на подтверждение."""
+    xs = [x for x in drafts.values() if x["event"] == event and not x["applied"]]
+    label = next(e["label"] for e in json.loads(CONFIG.read_text())["events"] if e["id"] == event)
+    lines = [f"📝 Черновик вердикта · {label}"]
+    for x in xs:
+        was = find_card(x["lamp"], d)[2].get("status")
+        lines += ["", f"{x['lamp']}: {color(x['lamp'], was)} → {color(x['lamp'], x['status'])} ({x['status']})",
+                  f"факты: {x['facts']}", f"вердикт: {x['verdict']}",
+                  f"новость: ({x['news']['tone']}) {x['news']['text']}", f"источник: {x['news']['source']}"]
+    lines += ["", f"Цвет ставишь ты: «да {event}» — применить всё, «да {event} <лампа>» — одну, молчание — не применяю.",
+              "", "Решение за тобой, я не советник."]
+    return "\n".join(lines)
+
+
+def drafts_cli(argv):
+    drafts = json.loads(DRAFTS.read_text()) if DRAFTS.exists() else {}
+    now = datetime.now(ET)
+    if argv[0] == "due":
+        print(json.dumps(due(json.loads(CONFIG.read_text()), drafts, now, HERE), ensure_ascii=False, indent=1))
+        return
+    if argv[0] == "draft":
+        new = json.loads(Path(argv[1]).read_text())
+        add_drafts(drafts, new, now, HERE)
+        for ev in dict.fromkeys(x["event"] for x in new):
+            print(draft_text(drafts, ev, HERE))
+    else:
+        print("применено:", ", ".join(apply(drafts, argv[1], argv[2] if len(argv) > 2 else None, now.date(), HERE)) or "нечего")
+    DRAFTS.write_text(json.dumps(drafts, ensure_ascii=False, indent=1) + "\n")
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] in ("due", "draft", "apply"):
+        return drafts_cli(sys.argv[1:])
     cfg = json.loads(CONFIG.read_text())
     rpath = Path(sys.argv[sys.argv.index("--regime") + 1]) if "--regime" in sys.argv else REGIME
     rows = json.loads(rpath.read_text())["rows"]

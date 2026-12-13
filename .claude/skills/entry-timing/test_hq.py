@@ -1,7 +1,9 @@
 """Тесты штаба (hq.py): python test_hq.py"""
 import json
+import shutil
+import tempfile
 import unittest
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -106,6 +108,90 @@ class TestHQ(unittest.TestCase):
         self.assertIn("бюджет: половина", t)
         self.assertIn("▶ ВХОД AVGO", t)
         self.assertIn("Аналог 2018 · 55%", t)
+
+
+ORCL_RPO = "Доход ИИ · ORCL · RPO вне OpenAI"
+ORCL_CAPEX = "Ф2·гайд · ORCL"
+
+
+def orcl_draft(**over):
+    d = {"event": "orcl-fq2", "lamp": ORCL_RPO, "status": "wave",
+         "facts": "RPO $700B (+5% к/к), прирост вне OpenAI $30B; OCI +130% (было +121%)",
+         "verdict": "FQ2 FY27: RPO $700B, рост к/к вне OpenAI · след.: ~март FQ3",
+         "news": {"date": "2026-12-14", "text": "FQ2: RPO $700B, OCI +130%", "tone": "+",
+                  "source": "https://investor.oracle.com/x"}}
+    d.update(over)
+    return d
+
+
+class TestDrafts(unittest.TestCase):
+    """Черновики вердиктов по лампам после событий штаба."""
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        for f in ("ai_revenue.json", "capex_signals.json"):
+            shutil.copy(hq.HERE / f, self.dir / f)
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+    def test_every_event_card_resolves(self):
+        cards = [c for e in CFG["events"] for c in e.get("cards", [])]
+        self.assertIn(ORCL_RPO, cards)
+        for c in cards:
+            hq.find_card(c, hq.HERE)   # не нашлась — KeyError
+
+    def test_due_after_event_until_drafted(self):
+        self.assertEqual(hq.due(CFG, {}, datetime(2026, 12, 14, 16, 20, tzinfo=ET), self.dir), [])
+        due = hq.due(CFG, {}, NOW, self.dir)
+        self.assertEqual([e["event"] for e in due], ["orcl-fq2"])
+        rpo = next(c for c in due[0]["cards"] if c["lamp"] == ORCL_RPO)
+        self.assertIn("RPO растёт к/к", rpo["what"])
+        self.assertEqual(rpo["status"], "wait")
+        drafts = {}
+        hq.add_drafts(drafts, [orcl_draft()], NOW, self.dir)
+        left = hq.due(CFG, drafts, NOW, self.dir)
+        self.assertEqual([c["lamp"] for e in left for c in e["cards"]], [ORCL_CAPEX])
+
+    def test_draft_rejects_foreign_status_unknown_card_and_no_source(self):
+        for bad in (orcl_draft(status="hold"), orcl_draft(lamp="Доход ИИ · нет такой"),
+                    orcl_draft(news={"date": "2026-12-14", "text": "x", "tone": "+", "source": ""})):
+            with self.assertRaises((ValueError, KeyError)):
+                hq.add_drafts({}, [bad], NOW, self.dir)
+
+    def test_apply_moves_draft_into_card(self):
+        drafts = {}
+        hq.add_drafts(drafts, [orcl_draft(), orcl_draft(lamp=ORCL_CAPEX, status="hold", verdict="капекс держат")],
+                      NOW, self.dir)
+        before = json.loads((self.dir / "ai_revenue.json").read_text())
+        done = hq.apply(drafts, "orcl-fq2", ORCL_RPO, date(2026, 12, 15), self.dir)
+        self.assertEqual(done, [f"orcl-fq2|{ORCL_RPO}"])
+        after = json.loads((self.dir / "ai_revenue.json").read_text())
+        card = next(i for i in after["items"] if i["name"] == "ORCL · RPO вне OpenAI")
+        self.assertEqual(card["status"], "wave")
+        self.assertTrue(card["verdict"].startswith("FQ2 FY27"))
+        self.assertEqual(card["news"][-1]["source"], "https://investor.oracle.com/x")
+        self.assertEqual(after["updated"], "2026-12-15")
+        self.assertEqual([i for i in after["items"] if i is not card and i["name"] != card["name"]],
+                         [i for i in before["items"] if i["name"] != card["name"]])
+        capex = json.loads((self.dir / "capex_signals.json").read_text())
+        self.assertEqual(next(c for c in capex["companies"] if c["ticker"] == "ORCL")["status"], "wait")
+        self.assertEqual(hq.apply(drafts, "orcl-fq2", ORCL_RPO, date(2026, 12, 15), self.dir), [])   # уже применён
+        hq.apply(drafts, "orcl-fq2", None, date(2026, 12, 15), self.dir)
+        capex = json.loads((self.dir / "capex_signals.json").read_text())
+        self.assertEqual(next(c for c in capex["companies"] if c["ticker"] == "ORCL")["status"], "hold")
+
+    def test_message(self):
+        drafts = {}
+        hq.add_drafts(drafts, [orcl_draft()], NOW, self.dir)
+        t = hq.draft_text(drafts, "orcl-fq2", self.dir)
+        for part in ("ORCL FQ2", ORCL_RPO, "🟡 → 🟢", "RPO $700B", "https://investor.oracle.com/x",
+                     "да orcl-fq2", "Решение за тобой, я не советник."):
+            self.assertIn(part, t)
+
+    def test_recalc_names_cards(self):
+        r = go()
+        c = next(c for c in r["commands"] if c.startswith("ПЕРЕСЧЁТ · ORCL"))
+        self.assertIn(f"черновик: {ORCL_RPO}", c)
 
 
 if __name__ == "__main__":
