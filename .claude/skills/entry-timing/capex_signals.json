@@ -44,9 +44,9 @@
    "what": "Капекс FY27 $90–95B: 🟢 сохранён или выше · 🔴 урезан, net capex/FCF хуже · сейчас: FY27 капекс $90–95B, net cash ≤$70B; план привлечь ~$40B",
    "status": "wait",
    "next_event": {
-    "date": "2026-12-10",
-    "approx": true,
-    "label": "FQ2 FY27"
+    "date": "2026-12-14",
+    "approx": false,
+    "label": "FQ2 FY27 после закрытия"
    },
    "news": [
     {
