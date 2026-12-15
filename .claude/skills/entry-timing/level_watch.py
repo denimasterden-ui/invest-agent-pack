@@ -5,6 +5,9 @@
   basis=close  — только по закрытию дня (внутри сессии смотрит вчерашний бар);
   basis=touch  — по максимуму/минимуму текущего дня;
   kind=time    — к дедлайну условие не выполнено.
+  kind=clock   — напоминание в день deadline после времени at (ET), с текущей ценой: «15:30 — решение по переносу».
+Позиция (поле position) со стопом basis=close: если внутри дня цена уже за уровнем — предупреждение раз в день
+(решится на закрытии). Сигналы по позиции и clock идут в Telegram сразу, остальные — в ящик «Пульса».
 Решение по сигналу — за человеком; сторож только напоминает план.
 
   python level_watch.py            # проверка + пуш в Telegram, если заданы TG_BOT_TOKEN/TG_CHAT_ID
@@ -24,7 +27,12 @@ HERE = Path(__file__).parent
 LEVELS = Path(os.environ.get("LEVELS_FILE", Path.home() / ".cache" / "invest-regime" / "levels.json"))
 STATE = Path.home() / ".cache" / "invest-regime" / "levels_state.json"
 ET = ZoneInfo("America/New_York")
-ICON = {"trigger": "🟢", "invalidation": "🔴", "time": "⏳"}
+ICON = {"trigger": "🟢", "invalidation": "🔴", "time": "⏳", "clock": "⏰"}
+
+
+def direct(lv):
+    """Сигнал не ждёт слота «Пульса»: по позиции или напоминание по времени."""
+    return bool(lv.get("position")) or lv.get("kind") == "clock"
 
 
 def evaluate(levels, bars, now_et, fired):
@@ -41,6 +49,10 @@ def evaluate(levels, bars, now_et, fired):
         # Бары до разметки уровня не считаются: уровень ставят по уже известной истории.
         if closed.empty or ("set" in lv and closed.index[-1].date() < date.fromisoformat(lv["set"])):
             continue
+        if lv["kind"] == "clock":
+            if now_et.date() == date.fromisoformat(lv["deadline"]) and now_et.strftime("%H:%M") >= lv["at"]:
+                hits.append((lv, f"{lv['at']} ET — цена {df['Close'].iloc[-1]:.2f}", lv["id"]))
+            continue
         above = lv["side"] == "above"
         if lv["kind"] == "time":
             if now_et.date() < date.fromisoformat(lv["deadline"]):
@@ -56,6 +68,11 @@ def evaluate(levels, bars, now_et, fired):
             if (x >= lv["price"]) if above else (x <= lv["price"]):
                 hits.append((lv, f"касание {x:.2f} внутри дня", lv["id"]))
             continue
+        if lv.get("position") and today_bar and not session_over and f"{lv['id']}~{now_et:%Y-%m-%d}" not in fired:
+            x = df["Close"].iloc[-1]
+            if (x > lv["price"]) if above else (x < lv["price"]):
+                hits.append((lv, f"⚠ внутри дня {x:.2f} — уже за уровнем по закрытию; решится в 16:00 ET",
+                             f"{lv['id']}~{now_et:%Y-%m-%d}"))
         c = closed["Close"].iloc[-1]
         weak_key = f"{lv['id']}@{closed.index[-1]:%Y-%m-%d}"
         if weak_key in fired or not ((c > lv["price"]) if above else (c < lv["price"])):
@@ -73,6 +90,8 @@ def evaluate(levels, bars, now_et, fired):
 
 def message(lv, fact):
     pos = f" · позиция {lv['position']}" if lv.get("position") else ""
+    if lv["kind"] == "clock":
+        return f"{ICON['clock']} {lv['ticker']}{pos}\n{fact}\nПлан: {lv['plan']}"
     side = ">" if lv["side"] == "above" else "<"
     return f"{ICON[lv['kind']]} {lv['ticker']} {side}{lv['price']} ({lv['kind']}){pos}\n{fact}\nПлан: {lv['plan']}"
 
@@ -95,15 +114,18 @@ def main(argv):
     STATE.write_text(json.dumps(sorted(fired | {key for _, _, key in hits})))
     token, chat = os.environ.get("TG_BOT_TOKEN"), os.environ.get("TG_CHAT_ID")
     outbox = os.environ.get("TG_OUTBOX")  # сервер: в ящик «Пульса» (см. market_regime.py)
-    if outbox:
+    urgent = [message(lv, fact) for lv, fact, _ in hits if direct(lv)]
+    rest = [message(lv, fact) for lv, fact, _ in hits if not direct(lv)]
+    if outbox and rest:
         Path(outbox).mkdir(parents=True, exist_ok=True)
-        (Path(outbox) / f"{now_et:%Y%m%dT%H%M}-2-levels.txt").write_text("🎯 Уровни\n\n" + "\n\n".join(texts))
+        (Path(outbox) / f"{now_et:%Y%m%dT%H%M}-2-levels.txt").write_text("🎯 Уровни\n\n" + "\n\n".join(rest))
         print("ящик: уровни")
-    elif token and chat:
-        text = "🎯 Уровни\n\n" + "\n\n".join(texts) + "\n\nРешение за тобой."
+    send = urgent + ([] if outbox else rest)
+    if send and token and chat:
+        text = "🎯 Позиция и уровни\n\n" + "\n\n".join(send) + "\n\nРешение за тобой, я не советник."
         urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage",
                                urllib.parse.urlencode({"chat_id": chat, "text": text}).encode(), timeout=15)
-        print("TG: отправлено")
+        print(f"TG: отправлено сразу {len(send)}")
     return 0
 
 

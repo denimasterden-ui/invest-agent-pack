@@ -63,6 +63,31 @@ class LevelWatch(unittest.TestCase):
         self.assertEqual(lw.evaluate([lv], b, datetime(2026, 12, 9, 17, 0, tzinfo=ET), set()), [])
         self.assertEqual(len(lw.evaluate([lv], b, datetime(2026, 12, 10, 17, 0, tzinfo=ET), set())), 1)
 
+    def test_clock_fires_on_day_after_time_with_live_price(self):
+        b = {"DRAM": bars([41] * 25 + [42.3], end="2026-12-15")}
+        lv = LV(kind="clock", deadline="2026-12-15", at="15:30", price=0)
+        self.assertEqual(lw.evaluate([lv], b, datetime(2026, 12, 15, 15, 20, tzinfo=ET), set()), [])
+        (_, fact, key), = lw.evaluate([lv], b, datetime(2026, 12, 15, 15, 37, tzinfo=ET), set())
+        self.assertIn("15:30 ET", fact)
+        self.assertIn("42.30", fact)
+        self.assertEqual(key, "X")
+        self.assertEqual(lw.evaluate([lv], b, datetime(2026, 12, 16, 15, 37, tzinfo=ET), set()), [])  # день прошёл
+
+    def test_position_close_stop_warns_intraday_once_a_day(self):
+        b = {"DRAM": bars([41] * 25 + [39.5], end="2026-12-15")}  # сегодня внутри дня ниже стопа по закрытию
+        lv = LV(kind="invalidation", side="below", price=40.0, position="10× 45C")
+        now = datetime(2026, 12, 15, 11, 7, tzinfo=ET)
+        (_, fact, key), = lw.evaluate([lv], b, now, set())
+        self.assertIn("внутри дня 39.50", fact)
+        self.assertEqual(key, "X~2026-12-15")
+        self.assertEqual(lw.evaluate([lv], b, now, {key}), [])
+        self.assertEqual(lw.evaluate([LV(kind="invalidation", side="below", price=40.0)], b, now, set()), [])
+
+    def test_position_hits_go_direct(self):
+        self.assertTrue(lw.direct({"position": "1× 350C"}))
+        self.assertFalse(lw.direct({"position": None}))
+        self.assertTrue(lw.direct({"kind": "clock"}))
+
 
 if __name__ == "__main__":
     unittest.main()

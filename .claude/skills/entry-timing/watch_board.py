@@ -38,6 +38,8 @@ def rule(lv):
 def level_rows(levels, fired, price, today):
     rows = []
     for lv in levels:
+        if lv["kind"] == "clock":  # напоминание по времени, не уровень цены (level_watch)
+            continue
         p = price.get(lv["ticker"])
         above = lv["side"] == "above"
         crossed = p is not None and ((p > lv["price"]) if above else (p < lv["price"]))
