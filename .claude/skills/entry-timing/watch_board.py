@@ -57,7 +57,6 @@ def level_rows(levels, fired, price, today):
                      "level": lv["price"], "price": p,
                      "dist_pct": round((lv["price"] / p - 1) * 100, 1) if p else None,
                      "state": state, "state_label": label, "pushed": pushed, "plan": lv.get("plan", ""),
-                     "position": lv.get("position"),
                      "set": lv.get("set", "")})
     return rows
 
