@@ -147,5 +147,21 @@ class Health(unittest.TestCase):
         self.assertEqual(health.checks(SESSION, {})[0][0], "охрана позиций")
 
 
+    def test_board_drift_from_tv_fails_and_status_warns(self):
+        self.healthy()
+        t = SESSION.timestamp() - 20
+        q = {"DX-Y.NYB": {"t": t}, "SPY": {"t": t}}
+        q.update({f"T{i}": {"price": 100.0, "t": t} for i in range(6)})
+        self.touch("here/quotes.json", json.dumps({"quotes": q}))
+        self.touch("here/board.json", json.dumps({"tickers": [{"ticker": f"T{i}", "price": 90.0} for i in range(6)]}))
+        (self.tmp / "log/b").write_text("ok\nHTTPError 503 feed AMZN\n")
+        self.assertEqual(health.checks(SESSION, {"b": 10**6})[0][0], "цены табло")
+        st = {r["stage"]: r for r in health.status(SESSION)["stages"]}
+        self.assertEqual(st["Табло"]["state"], "fail")
+        self.assertEqual((st["Новости · детектор"]["state"], st["Охрана позиций (RT)"]["state"]), ("warn", "warn"))
+        self.touch("here/rt_watch.json", json.dumps({"positions": [{"ticker": "XYZ"}]}))
+        self.assertEqual({r["stage"]: r for r in health.status(SESSION)["stages"]}["Охрана позиций (RT)"]["state"], "ok")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -50,6 +50,14 @@ def last_regime(now):
     return (now - datetime.fromisoformat(json.loads(last)["ts"])).total_seconds() / 60
 
 
+def rt_watched():
+    try:
+        w = json.loads((HERE / "rt_watch.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return bool(w.get("positions") or w.get("candidates"))
+
+
 def service_active(name):
     """systemd-сервис запущен (tv-вебхук: алерты редкие, свежесть файла ничего не говорит)."""
     try:
@@ -66,6 +74,26 @@ def runs(day):
     return [r for r in rows if datetime.fromisoformat(r["ts"]).astimezone(ET).date() == day]
 
 
+def board_drift():
+    """Бумаги табло, чья цена расходится с TV >2%: Yahoo отдал пустую/старую дневную свечу (15.12 — 69 бумаг)."""
+    try:
+        rows = json.loads((HERE / "board.json").read_text())["tickers"]
+        q = json.loads((HERE / "quotes.json").read_text())["quotes"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    return [r["ticker"] for r in rows if r.get("price") and (q.get(r["ticker"]) or {}).get("price")
+            and abs(r["price"] / q[r["ticker"]]["price"] - 1) > 0.02]
+
+
+def tail_count(log, word, size=60000):
+    """Сколько строк с word в хвосте лога (ошибки лент новостей не алерт, а предупреждение в статусе)."""
+    if not log.exists():
+        return 0
+    with log.open("rb") as fh:
+        fh.seek(max(0, log.stat().st_size - size))
+        return sum(word in x for x in fh.read().decode(errors="ignore").splitlines())
+
+
 def checks(now, offsets):
     """Список (проверка, что не так) на момент now. offsets — позиции логов с прошлой проверки (меняется на месте)."""
     et = now.astimezone(ET)
@@ -73,6 +101,9 @@ def checks(now, offsets):
         return []
     hm, day = et.strftime("%H:%M"), et.date()
     out = [stale("новости", NEWS / "stories.json", now, 70), stale("табло", HERE / "board.json", now, 70)]
+    drift = board_drift()
+    if len(drift) >= 5:
+        out.append(("цены табло", f"{len(drift)} бумаг расходятся с TV >2% ({', '.join(drift[:4])}…) — протухшее закрытие Yahoo?"))
     if "09:45" <= hm <= "16:50":
         a = last_regime(now)
         out.append(("светофор", "нет history.jsonl" if a is None else f"последний прогон {a:.0f} мин назад (норма ≤40)")
@@ -139,8 +170,9 @@ def status(now=None):
     a = last_regime(now)
     sent = HERE / "premarket" / f"{day}.sent"
     rows = [
-        ("Новости · детектор", 1, "новости", mtime(NEWS / "stories.json"), None),
-        ("Табло", 1, "табло", mtime(HERE / "board.json"), None),
+        ("Новости · детектор", 1, "новости", mtime(NEWS / "stories.json"),
+         f"ошибки лент HTTPError ×{n} в хвосте лога" if (n := tail_count(LOGS[1], "HTTPError")) else None),
+        ("Табло", 1, ("табло", "цены табло"), mtime(HERE / "board.json"), None),
         ("Светофор · уровни · штаб", 1, "светофор",
          (now - timedelta(minutes=a)).isoformat(timespec="minutes") if a is not None else None, None),
         ("Движок MVP", 1, "движок MVP", mtime(LOGS[3]), None),
@@ -156,7 +188,8 @@ def status(now=None):
         ("Обратная связь (TG)", 8, "обратная связь", mtime(POLL), None),
         ("TV-вебхук", 2, "TV-вебхук", mtime(HERE / "tv_alerts.jsonl"), None),
         ("Котировки TV", 1, "котировки TV", mtime(HERE / "quotes.json"), None),
-        ("Охрана позиций (RT)", 4, "охрана позиций", mtime(HERE / "rt_state.json"), None),
+        ("Охрана позиций (RT)", 4, "охрана позиций", mtime(HERE / "rt_state.json"),
+         None if rt_watched() else "на охране пусто — ни смотрю, ни позиций"),
         ("Ошибки в логах", 5, None, None,
          ", ".join(f"{k} ×{v['times']}" for k, v in rep["fails"].items() if k.startswith("ошибки")) or None),
     ]
