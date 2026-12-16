@@ -53,5 +53,30 @@ class Quotes(unittest.TestCase):
         self.assertEqual((row["q"]["XYZ"], row["m"]["XYZ"], row["hl"]["XYZ"], "mh" in st["XYZ"]), (99.5, [101.5, 99.5], [102.0, 98.0], False))
 
 
+class Overlay(unittest.TestCase):
+    def test_empty_yahoo_candle_filled_same_day_updated_delayed_ok_stale_skipped(self):
+        import pandas as pd
+        from datetime import datetime as dt
+        from zoneinfo import ZoneInfo
+        et = ZoneInfo("America/New_York")
+        idx = pd.date_range(end="2026-12-14", periods=3, freq="B", tz=et)
+        d = {"^GSPC": pd.DataFrame({"Open": [1.0] * 3, "High": [1.0] * 3, "Low": [1.0] * 3, "Close": [7000.0, 6990.0, 6984.6]}, index=idx),
+             "HYG": pd.DataFrame({"High": [77.0] * 3, "Low": [76.0] * 3, "Close": [76.5] * 3, "Volume": [1.0] * 3}, index=idx),
+             "^VIX9D": pd.DataFrame({"Close": [20.0] * 3}, index=idx),
+             "OLD": pd.DataFrame({"Close": [5.0] * 3}, index=idx)}
+        t15 = dt(2026, 12, 15, 16, 0, tzinfo=et).timestamp()
+        t14 = dt(2026, 12, 14, 15, 59, tzinfo=et).timestamp()
+        q = {"^GSPC": {"price": 6893.46, "t": t15, "mode": "streaming", "high": 7025.1, "low": 6893.3},
+             "HYG": {"price": 76.2, "t": t14, "mode": "streaming", "high": 76.9, "low": 76.1, "volume": 9.0},
+             "^VIX9D": {"price": 25.0, "t": t15, "mode": "delayed_streaming_900"},
+             "OLD": {"price": 6.0, "t": t15 - 10 * 86400, "mode": "streaming"}}
+        done = tq.overlay(d, q, dt(2026, 12, 16, 2, 0, tzinfo=et))
+        self.assertEqual(sorted(done), ["HYG", "^GSPC", "^VIX9D"])
+        self.assertEqual((str(d["^GSPC"].index[-1].date()), d["^GSPC"].Close.iloc[-1], len(d["^GSPC"])), ("2026-12-15", 6893.46, 4))
+        self.assertEqual((d["HYG"].Close.iloc[-1], d["HYG"].Low.iloc[-1], d["HYG"].Volume.iloc[-1], len(d["HYG"])), (76.2, 76.1, 9.0, 3))
+        self.assertEqual((d["^VIX9D"].Close.iloc[-1], list(d["^VIX9D"].columns)), (25.0, ["Close"]))
+        self.assertEqual(len(d["OLD"]), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

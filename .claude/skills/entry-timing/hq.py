@@ -323,6 +323,8 @@ def main():
     for t in ts:   # Yahoo иногда рвёт соединение — один повтор
         if prices[t].empty:
             prices[t] = yf.Ticker(t).history(period="6mo")
+    from tv_quotes import overlay
+    overlay(prices)   # последняя цена из TradingView: пустая дневная свеча Yahoo (15.12) и лаг
     positions = json.loads(POSITIONS.read_text()) if POSITIONS.exists() else []
     positions += guard_positions(HERE / "rt_watch.json", cfg, {p["ticker"] for p in positions})
     state = json.loads(STATE.read_text()) if STATE.exists() else {}

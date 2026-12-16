@@ -491,25 +491,5 @@ class Hysteresis(unittest.TestCase):
         self.assertEqual((prev, pend, flips), ({"SOX": "off", "NEW": "on"}, {}, [("SOX", "on", "off")]))
 
 
-class TVMerge(unittest.TestCase):
-    def test_empty_yahoo_candle_filled_and_same_day_updated(self):
-        import pandas as pd
-        from datetime import datetime as dt
-        idx = pd.date_range(end="2026-12-14", periods=3, freq="B", tz=mr.ET)
-        d = {"^GSPC": pd.DataFrame({"Open": [1.0] * 3, "High": [1.0] * 3, "Low": [1.0] * 3, "Close": [7000.0, 6990.0, 6984.6]}, index=idx),
-             "HYG": pd.DataFrame({"Open": [1.0] * 3, "High": [77.0] * 3, "Low": [76.0] * 3, "Close": [76.5] * 3}, index=idx),
-             "^VIX9D": pd.DataFrame({"Close": [20.0] * 3}, index=idx)}
-        t15 = dt(2026, 12, 15, 16, 0, tzinfo=mr.ET).timestamp()
-        t14 = dt(2026, 12, 14, 15, 59, tzinfo=mr.ET).timestamp()
-        q = {"^GSPC": {"price": 6893.46, "t": t15, "mode": "streaming", "high": 7025.1, "low": 6893.3},
-             "HYG": {"price": 76.2, "t": t14, "mode": "streaming", "high": 76.9, "low": 76.1},
-             "^VIX9D": {"price": 25.0, "t": t15, "mode": "delayed_streaming_900"}}
-        done = mr.tv_merge(d, q, dt(2026, 12, 16, 2, 0, tzinfo=mr.ET))
-        self.assertEqual(sorted(done), ["HYG", "^GSPC"])
-        self.assertEqual((str(d["^GSPC"].index[-1].date()), d["^GSPC"].Close.iloc[-1], len(d["^GSPC"])), ("2026-12-15", 6893.46, 4))
-        self.assertEqual((d["HYG"].Close.iloc[-1], d["HYG"].Low.iloc[-1], len(d["HYG"])), (76.2, 76.1, 3))
-        self.assertEqual(len(d["^VIX9D"]), 3)                                   # с задержкой — не трогаем
-
-
 if __name__ == "__main__":
     unittest.main()

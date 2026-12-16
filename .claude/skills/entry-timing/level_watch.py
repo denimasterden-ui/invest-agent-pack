@@ -109,6 +109,8 @@ def main(argv):
     tickers = sorted({lv["ticker"] for lv in levels})
     raw = yf.download(tickers, period="2mo", interval="1d", progress=False, auto_adjust=False, group_by="ticker")
     bars = {t: raw[t][["High", "Low", "Close", "Volume"]] for t in tickers}
+    from tv_quotes import overlay
+    overlay(bars)   # последняя цена из TradingView: пустая дневная свеча Yahoo (15.12) и лаг
     now_et = datetime.now(ET)
     hits = evaluate(levels, bars, now_et, fired)
     texts = [message(lv, fact) for lv, fact, _ in hits]

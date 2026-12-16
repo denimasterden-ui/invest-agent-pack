@@ -30,10 +30,14 @@ MINUTES = HERE / "quotes"
 WATCHLIST = HERE / "watchlist.json"
 BOARD_JSON = HERE / "board.json"
 RT = HERE / "rt_watch.json"             # присмотр и позиции охраны
+LEVELS = HERE / "levels.json"           # сторож уровней и позиции (премаркет)
+HQ = HERE / "hq.json"                   # корзины штаба
 URL = "wss://data.tradingview.com/socket.io/websocket"
 BOARD = ["SPY", "QQQ", "IWM", "RSP", "QQQE", "SMH", "XLK", "XLF", "XLE", "XLV"]
 MACRO = ["DX-Y.NYB", "^TNX", "^VIX", "HYG", "^GSPC", "^NDX", "BIZD", "GLD"]   # лампы Финусловий (живой режим)
-TV = {"DX-Y.NYB": "TVC:DXY", "^TNX": "TVC:US10Y", "^VIX": "TVC:VIX", "^GSPC": "TVC:SPX", "^NDX": "TVC:NDX", "BTC-USD": "BITSTAMP:BTCUSD",
+PULT = ["^VIX9D", "^VIX3M", "^SOX", "LQD", "IWD", "IWF", "OWL", "KRE", "SPY", "RSP"]   # остальное светофора (дневки → TV)
+TV = {"DX-Y.NYB": "TVC:DXY", "^TNX": "TVC:US10Y", "^VIX": "TVC:VIX", "^GSPC": "TVC:SPX", "^NDX": "TVC:NDX",
+      "^VIX9D": "CBOE:VIX9D", "^VIX3M": "CBOE:VIX3M", "^SOX": "NASDAQ:SOX", "BTC-USD": "BITSTAMP:BTCUSD",
       "ETH-USD": "BITSTAMP:ETHUSD"}
 FIELDS = ["lp", "lp_time", "update_mode", "chp", "volume", "high_price", "low_price"]
 KEEP_DAYS = 10
@@ -46,12 +50,61 @@ def tv_symbol(t):
     return None if re.search(r"[.^=]", t) or "-USD" in t else t
 
 
+def overlay(d, quotes=None, now=None):
+    """Последняя цена из TradingView поверх дневок yfinance: день котировки TV новее последней свечи — дописываем
+    свечу, тот же день — обновляем закрытие (хай/лой — от TV). Лечит пустую дневную свечу Yahoo (15.12: S&P «6,985»
+    от 14.12 вместо 6,893) и лаг в сессии. d — {тикер yfinance: дневки}, меняется на месте. Котировки с задержкой
+    (VIX9D/VIX3M/SOX без входа) годятся: время цены у TV своё. Не старше 4 дней. → список обновлённых тикеров."""
+    import pandas as pd
+    from zoneinfo import ZoneInfo
+    ET = ZoneInfo("America/New_York")
+    if quotes is None:
+        try:
+            quotes = json.loads(QUOTES.read_text()).get("quotes", {}) if QUOTES.exists() else {}
+        except ValueError:
+            return []
+    now = now or datetime.now(ET)
+    done = []
+    for t, df in d.items():
+        q = quotes.get(t) or {}
+        if not q.get("price") or not q.get("t") or "streaming" not in str(q.get("mode")) or df is None or df.empty:
+            continue
+        ts = datetime.fromtimestamp(q["t"], ET)
+        if (now - ts).days > 4:
+            continue
+        day = pd.Timestamp(ts.date(), tz=df.index.tz or ET)
+        px, hi, lo = float(q["price"]), q.get("high"), q.get("low")
+        last_day = df.index[-1].normalize()
+        if day.normalize() > last_day:
+            row = {c: float("nan") for c in df.columns}
+            for c, v in (("Open", px), ("High", hi or px), ("Low", lo or px), ("Close", px), ("Volume", q.get("volume"))):
+                if c in df.columns and v is not None:
+                    row[c] = v
+            d[t] = pd.concat([df, pd.DataFrame([row], index=[day])])
+        elif day.normalize() == last_day:
+            df = df.copy()
+            df.loc[df.index[-1], "Close"] = px
+            if hi and lo and "High" in df.columns and "Low" in df.columns:
+                df.loc[df.index[-1], ["High", "Low"]] = [max(hi, px), min(lo, px)]
+            if q.get("volume") and "Volume" in df.columns:
+                df.loc[df.index[-1], "Volume"] = q["volume"]
+            d[t] = df
+        else:
+            continue
+        done.append(t)
+    return done
+
+
 def tickers():
-    names = BOARD + MACRO
+    names = BOARD + MACRO + PULT
     if WATCHLIST.exists():
         names += [t for g in json.loads(WATCHLIST.read_text())["groups"].values() for t in g]
     if BOARD_JSON.exists():
         names += [l["ticker"] for l in json.loads(BOARD_JSON.read_text()).get("levels", [])]
+    if LEVELS.exists():
+        names += [l["ticker"] for l in json.loads(LEVELS.read_text()).get("levels", [])]
+    if HQ.exists():
+        names += [t for s in json.loads(HQ.read_text()).get("strategies", []) for t in s.get("basket", {})]
     if RT.exists():
         w = json.loads(RT.read_text())
         names += [x["ticker"] for x in w.get("candidates", []) + w.get("positions", [])] + w.get("pending", [])

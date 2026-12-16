@@ -45,10 +45,14 @@ def positions():
     T = sorted({l["ticker"] for l in L})
     if not T:
         return []
-    px = yf.download(T, period="5d", progress=False, auto_adjust=False)["Close"].ffill().iloc[-1]
+    raw = yf.download(T, period="5d", progress=False, auto_adjust=False, group_by="ticker")
+    multi = hasattr(raw.columns, "levels") and raw.columns.nlevels > 1
+    daily = {t: (raw[t] if multi else raw) for t in T}
+    from tv_quotes import overlay
+    overlay(daily)   # пустая дневная свеча Yahoo: раньше ffill молча подставлял позавчерашнее закрытие
     out = []
     for t in T:
-        p = float(px[t] if len(T) > 1 else px)
+        p = float(daily[t]["Close"].dropna().iloc[-1])
         lv = [{"id": l["id"], "side": l["side"], "price": l["price"], "basis": l.get("basis", ""),
                "deadline": l.get("deadline"), "dist_pct": round(100 * (l["price"] / p - 1), 1)}
               for l in sorted((l for l in L if l["ticker"] == t), key=lambda l: -l["price"])]

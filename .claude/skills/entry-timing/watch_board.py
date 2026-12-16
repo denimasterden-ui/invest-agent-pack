@@ -197,8 +197,11 @@ def main():
                       | {t for ts in groups.values() for t in ts}) - set(moex))
     raw = yf.download(tickers, period="5d", interval="1d", progress=False, auto_adjust=False, group_by="ticker")
     price, chg = moex_prices(moex)
+    from tv_quotes import overlay
+    daily = {t: raw[t] for t in tickers if t in raw.columns.get_level_values(0)}
+    overlay(daily)   # последняя цена из TradingView: пустая дневная свеча Yahoo (15.12: 69 бумаг на закрытии 14.12)
     for t in tickers:
-        c = raw[t]["Close"].dropna() if t in raw.columns.get_level_values(0) else []
+        c = daily[t]["Close"].dropna() if t in daily else []
         if len(c):
             price[t] = round(float(c.iloc[-1]), 2)
         if len(c) > 1:
