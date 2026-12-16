@@ -16,6 +16,7 @@
   снять XYZ                                 снять присмотр
   охрана                                    что сейчас на охране
   python rt_watch.py list                   то же из командной строки (Пульс через invest-ctl guard)
+  python rt_watch.py report [дней] [--send] проверка метода дня по журналу day_watch.jsonl (раз в неделю в TG)
 
 Живой режим: лампы трека Финусловия пересчитываются по котировкам TV с порогами и правилом светофора
 (regime.json), с защитой от дребезга (за порог на ≥0.1% и 3 минуты). Смена — сразу в TG. Официальный режим —
@@ -39,6 +40,7 @@ QUOTES = HERE / "quotes.json"
 WATCH = HERE / "rt_watch.json"          # что на охране (пишет feedback.py через handle)
 STATE = HERE / "rt_state.json"          # что уже сработало сегодня + лои в зоне; mtime — пульс для health
 REGIME = HERE / "regime.json"
+JOURNAL = HERE / "day_watch.jsonl"      # журнал метода: карточки, сигналы с ценой, смены режима (live и светофор)
 LEVELS = HERE / "levels.json"           # уровни сторожа: слом и триггер тезиса (entry-timing)
 MAX_WATCH = 10                          # присмотр — ограниченный перечень
 LIVE = {"S&P 500": "^GSPC", "NDX": "^NDX", "VIX": "^VIX", "HYG · кредит": "HYG", "Доллар DXY": "DX-Y.NYB",
@@ -59,6 +61,16 @@ CMD_SEE = re.compile(rf"^смотрю\s+(?P<t>{TICK})\s+зона\s+(?P<lo>{NUM})
 CMD_SEE_DAY = re.compile(rf"^смотрю\s+(?P<t>{TICK})\s*$", re.I)
 CMD_CLOSE = re.compile(rf"^закрыл\s+(?P<t>{TICK})(?:\s+@(?P<px>{NUM}))?\s*$", re.I)
 CMD_DROP = re.compile(rf"^снять\s+(?P<t>{TICK})\s*$", re.I)
+
+
+def jlog(ev, now=None, path=None):
+    """Строка в журнал проверки метода. Сбой записи не мешает охране."""
+    try:
+        with open(path or JOURNAL, "a") as f:
+            f.write(json.dumps({"ts": (now or datetime.now(timezone.utc)).isoformat(timespec="seconds"), **ev},
+                               ensure_ascii=False) + "\n")
+    except OSError:
+        pass
 
 
 def load(path, empty):
@@ -99,6 +111,7 @@ def handle(text, now=None, quotes=None, watch_path=None):
         if c:
             w["candidates"] = [x for x in w["candidates"] if x["ticker"] != t] + [c]
             save(watch_path, w)
+            jlog({"type": "card", **c}, now)
         return msg, None
     if m := CMD_SEE.match(text):
         t, lo, hi = m["t"].upper(), float(m["lo"]), float(m["hi"])
@@ -244,6 +257,7 @@ def recompute_cards(now=None, watch_path=None):
         if new:
             w["candidates"][i] = new
             out.append("🔁 " + msg)
+            jlog({"type": "card", **new}, now)
     for p in w.get("positions", []):
         if (p.get("ref") or {}).get("day") == today:
             continue
@@ -252,6 +266,7 @@ def recompute_cards(now=None, watch_path=None):
         except Exception:
             continue
         r, sign = p["ref"], (-1 if p["kind"] == "put" else 1)
+        jlog({"type": "ref", "ticker": p["ticker"], "side": sign, **r}, now)
         out.append(f"🛡 {p['ticker']}: ожидаемый {'хай' if sign > 0 else 'лой'} дня ≈{r['pc'] + sign * r['move']:.2f} "
                    f"(закрытие {r['pc']:.2f} ± {r['move']:.2f}) — скажу у него и при признаках разворота")
     if out:
@@ -505,6 +520,96 @@ def evaluate(w, quotes, st, now):
     return out
 
 
+def log_signal(key, text, w, quotes, st, now):
+    t, kind = key.split(":", 1)
+    if t == "live":
+        jlog({"type": "live", "regime": st.get("live", {}).get("regime"), "text": text.split("\n")[0]}, now)
+        return
+    p = next((x for x in w.get("positions", []) if x["ticker"] == t), None)
+    jlog({"type": "signal", "ticker": t, "kind": kind, "price": (quotes.get(t) or {}).get("price"),
+          "side": (-1 if p and p["kind"] == "put" else 1), "position": bool(p),
+          "live": st.get("live", {}).get("regime"), "text": text.split("\n")[0]}, now)
+
+
+def fetch_bars(t, day):
+    """5-минутки сессии за день: [(время ET, high, low, close)]."""
+    import yfinance as yf
+    d = date.fromisoformat(day)
+    m = yf.Ticker(t).history(start=d, end=date.fromordinal(d.toordinal() + 1), interval="5m")
+    m.index = m.index.tz_convert(ET)
+    m = m[(m.index.strftime("%H:%M") >= "09:30") & (m.index.strftime("%H:%M") < "16:00")]
+    return [(i.to_pydatetime(), float(r.High), float(r.Low), float(r.Close)) for i, r in m.iterrows()]
+
+
+def report(days=14, now=None, path=None, fetch=fetch_bars):
+    """Проверка метода дня: попадание ожидаемого хода, зоны, что было после каждого сигнала, опережение live-режима."""
+    now = now or datetime.now(timezone.utc)
+    since = date.fromordinal(now.astimezone(ET).date().toordinal() - days).isoformat()
+    evs = [json.loads(x) for x in (path or JOURNAL).read_text().splitlines() if x.strip()] if (path or JOURNAL).exists() else []
+    evs = [e for e in evs if datetime.fromisoformat(e["ts"]).astimezone(ET).date().isoformat() >= since]
+    day_of = lambda e: datetime.fromisoformat(e["ts"]).astimezone(ET).date().isoformat()
+    bars, cache = {}, {}
+
+    def get(t, d):
+        if (t, d) not in cache:
+            try:
+                cache[(t, d)] = fetch(t, d) or None
+            except Exception:
+                cache[(t, d)] = None
+        return cache[(t, d)]
+
+    cards = {}
+    for e in evs:
+        if e["type"] == "card":
+            cards[(e["card_day"], e["ticker"])] = e                  # последняя карточка дня (после пересчёта)
+    L = [f"📒 Проверка метода дня за {days} дн. (с {since}) · метод на проверке"]
+    n = inr = zone = stop = 0
+    errs = []
+    for (d, t), c in sorted(cards.items()):
+        b = get(t, d)
+        if not b:
+            continue
+        hi, lo = max(x[1] for x in b), min(x[2] for x in b)
+        n += 1
+        inr += lo >= c["pc"] - c["move"] and hi <= c["pc"] + c["move"]
+        zone += lo <= c["hi"]
+        stop += lo < c["break"]
+        errs.append(abs(lo - (c["pc"] - c["move"])) / c["move"])
+    if n:
+        L.append(f"Карточек {n}: день уложился в ожидаемый ход {inr}/{n} · лой дошёл до зоны {zone}/{n} · "
+                 f"ниже стопа {stop}/{n} · ошибка лоя ≈{sum(errs) / n:.2f} хода")
+    else:
+        L.append("Карточек с данными нет")
+    sig = [e for e in evs if e["type"] == "signal" and e.get("price")]
+    if sig:
+        L.append("Сигналы (цена → до закрытия · лучший ход после · худший ход после, со стороны позиции/входа):")
+    agg = {}
+    for e in sig:
+        b = get(e["ticker"], day_of(e))
+        ts = datetime.fromisoformat(e["ts"])
+        after = [x for x in (b or []) if x[0] >= ts]
+        if not after:
+            continue
+        side, px = e.get("side", 1), e["price"]
+        # вход/дно — выигрыш, если цена потом росла; хай по позиции — «прав», если потом падала (для пута — зеркально)
+        k = -side if e["kind"] in ("top", "dayhigh") else side
+        close = k * (after[-1][3] / px - 1)
+        best = max(k * (x[1 if k > 0 else 2] / px - 1) for x in after)
+        worst = min(k * (x[2 if k > 0 else 1] / px - 1) for x in after)
+        agg.setdefault(e["kind"], []).append(close)
+        L.append(f"  {day_of(e)} {ts.astimezone(ET):%H:%M} {e['ticker']} {e['kind']} {px:g} → {close:+.1%} · "
+                 f"{best:+.1%} · {worst:+.1%} · live {e.get('live') or '—'}")
+    for kind, v in sorted(agg.items()):
+        L.append(f"  итого {kind}: {len(v)}, в плюс к закрытию {sum(x > 0 for x in v)}/{len(v)}, среднее {sum(v) / len(v):+.1%}")
+    offs = [e for e in evs if e["type"] == "official"]
+    for e in [x for x in evs if x["type"] == "live"]:
+        ts = datetime.fromisoformat(e["ts"])
+        nxt = next((o for o in offs if datetime.fromisoformat(o["ts"]) >= ts and o["regime"] == e["regime"]), None)
+        lead = f"светофор через {(datetime.fromisoformat(nxt['ts']) - ts).total_seconds() / 60:.0f} мин" if nxt else "светофор не подтвердил"
+        L.append(f"  🔄 {ts.astimezone(ET):%d.%m %H:%M} live → {e['regime']} · {lead}")
+    return "\n".join(L)
+
+
 def run():
     sys.path.insert(0, str(HERE))
     import news_queue
@@ -523,6 +628,12 @@ def run():
                         st["fired"].remove(key)      # не ушло — повторим на следующем круге
                     raise
                 print(f"{now:%F %T} {key}", flush=True)
+                log_signal(key, text, w, quotes, st, now)
+            official = next((r.get("regime") for r in load(REGIME, {"rows": []})["rows"] if r.get("track") == "Финусловия"), None)
+            if official and st.get("official") != official:
+                if st.get("official"):
+                    jlog({"type": "official", "regime": official, "was": st["official"]}, now)
+                st["official"] = official
         except Exception as e:  # битый файл, сеть — следующий круг; health видит пульс
             print(f"{now:%F %T} ошибка: {type(e).__name__}: {str(e)[:200]}", flush=True)
         save(STATE, st)
@@ -530,7 +641,16 @@ def run():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["list"]:     # что на охране — для Пульса (invest-ctl guard)
+    if sys.argv[1:2] == ["report"]:
+        a = [x for x in sys.argv[2:] if x != "--send"]
+        text = report(int(a[0]) if a else 14)
+        print(text)
+        if "--send" in sys.argv:
+            sys.path.insert(0, str(HERE))
+            import news_queue
+            news_queue.load_env()
+            news_queue.send(text)
+    elif sys.argv[1:2] == ["list"]:     # что на охране — для Пульса (invest-ctl guard)
         print(summary(load(WATCH, {"positions": [], "candidates": []}), load(QUOTES, {"quotes": {}})["quotes"]))
     else:
         run()

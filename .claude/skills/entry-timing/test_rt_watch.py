@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import rt_watch as rw  # noqa: E402
+rw.JOURNAL = Path(tempfile.mkdtemp()) / "day_watch.jsonl"   # тесты не пишут в боевой журнал
 
 NOW = datetime(2026, 1, 5, 15, 0, tzinfo=timezone.utc)      # 10:00 ET
 Q = lambda **px: {t: {"price": p, "t": NOW.timestamp() - 5} for t, p in px.items()}
@@ -270,6 +271,34 @@ class Top(unittest.TestCase):
                                                                    "card_day": "2026-01-05", "lo": 96, "hi": 98}]}))
         rw.handle("взял XYZ x100 @97.5 стоп 95", NOW, {"XYZ": {"price": 97.5}}, w)
         self.assertEqual(json.loads(w.read_text())["positions"][0]["ref"], {"pc": 100.0, "move": 4.0, "day": "2026-01-05"})
+
+
+class Journal(unittest.TestCase):
+    def test_report_card_signals_and_live_lead(self):
+        j = Path(tempfile.mkdtemp()) / "j.jsonl"
+        at = lambda hh, mm: datetime(2026, 1, 5, hh + 5, mm, tzinfo=timezone.utc)
+        card = {"ticker": "XYZ", "lo": 96.0, "hi": 98.0, "break": 95.0, "tps": [101.0, 104.0], "pc": 100.0, "move": 4.0,
+                "card_day": "2026-01-05"}
+        rw.jlog({"type": "card", **card}, at(9, 0), j)
+        rw.jlog({"type": "signal", "ticker": "XYZ", "kind": "bottom", "price": 99.0, "side": 1, "live": "НЕЙТРАЛЬ"}, at(10, 5), j)
+        rw.jlog({"type": "signal", "ticker": "XYZ", "kind": "top", "price": 102.0, "side": 1, "position": True}, at(12, 0), j)
+        rw.jlog({"type": "live", "regime": "НЕЙТРАЛЬ"}, at(10, 0), j)
+        rw.jlog({"type": "official", "regime": "НЕЙТРАЛЬ", "was": "RISK-OFF"}, at(10, 30), j)
+        bars = [(at(9, 30), 100.5, 97.0, 97.5), (at(10, 5), 99.5, 98.8, 99.0), (at(12, 0), 103.0, 101.5, 102.0),
+                (at(15, 55), 101.0, 100.0, 100.0)]
+        txt = rw.report(7, at(16, 30), j, lambda t, d: bars)
+        self.assertIn("Карточек 1: день уложился в ожидаемый ход 1/1 · лой дошёл до зоны 1/1 · ниже стопа 0/1", txt)
+        self.assertIn("XYZ bottom 99 → +1.0% · +4.0% · -0.2%", txt)            # к закрытию 100, хай после 103
+        self.assertIn("XYZ top 102 → +2.0%", txt)                              # после «хай вероятен» упала до 100
+        self.assertIn("live → НЕЙТРАЛЬ · светофор через 30 мин", txt)
+
+    def test_signal_logged_from_run_hook(self):
+        j = Path(tempfile.mkdtemp()) / "j.jsonl"
+        with unittest.mock.patch.object(rw, "JOURNAL", j):
+            rw.log_signal("XYZ:top", "⚠ XYZ: хай вероятен\nещё", {"positions": [{"ticker": "XYZ", "kind": "put"}]},
+                          {"XYZ": {"price": 50.0}}, {"live": {"regime": "RISK-ON"}}, NOW)
+        e = json.loads(j.read_text())
+        self.assertEqual((e["kind"], e["price"], e["side"], e["live"], e["text"]), ("top", 50.0, -1, "RISK-ON", "⚠ XYZ: хай вероятен"))
 
 
 if __name__ == "__main__":

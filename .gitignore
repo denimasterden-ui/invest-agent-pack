@@ -23,3 +23,4 @@ invest-dashboard/agent-run/runs/
 # котировки TV (tv_quotes.py)
 .claude/skills/entry-timing/quotes.json
 .claude/skills/entry-timing/quotes/
+.claude/skills/entry-timing/day_watch.jsonl
