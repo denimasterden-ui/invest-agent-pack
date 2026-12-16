@@ -89,5 +89,18 @@ class LevelWatch(unittest.TestCase):
         self.assertTrue(lw.direct({"kind": "clock"}))
 
 
+    def test_levels_set_today_still_fire_live_checks(self):
+        """15.12: позиция и clock поставлены днём — напоминание 15:30 пришло в 16:07, после закрытия."""
+        b = {"DRAM": bars([41] * 25 + [39.5], end="2026-12-15")}
+        clock = LV(id="C", kind="clock", deadline="2026-12-15", at="15:30", price=0, set="2026-12-15")
+        stop = LV(id="S", kind="invalidation", side="below", price=40.0, position="10× 45C", set="2026-12-15")
+        touch = LV(id="T", kind="trigger", side="below", price=39.6, basis="touch", set="2026-12-15")
+        hits = lw.evaluate([clock, stop, touch], b, datetime(2026, 12, 15, 15, 37, tzinfo=ET), set())
+        self.assertEqual(sorted(k for _, _, k in hits), ["C", "S~2026-12-15", "T"])
+        close_lv = LV(kind="invalidation", side="below", price=40.0, set="2026-12-15")   # по закрытию — ждёт 16:00
+        self.assertEqual(lw.evaluate([close_lv], b, datetime(2026, 12, 15, 15, 37, tzinfo=ET), set()), [])
+        self.assertEqual(len(lw.evaluate([close_lv], b, datetime(2026, 12, 15, 16, 7, tzinfo=ET), set())), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

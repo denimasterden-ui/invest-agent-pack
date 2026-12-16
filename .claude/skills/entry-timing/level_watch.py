@@ -46,16 +46,20 @@ def evaluate(levels, bars, now_et, fired):
         df = bars[lv["ticker"]].dropna()
         today_bar = df.index[-1].date() == now_et.date()
         closed = df if (session_over or not today_bar) else df.iloc[:-1]
-        # Бары до разметки уровня не считаются: уровень ставят по уже известной истории.
-        if closed.empty or ("set" in lv and closed.index[-1].date() < date.fromisoformat(lv["set"])):
+        # Бары до разметки уровня не считаются: уровень ставят по уже известной истории. Живые проверки (clock,
+        # касание, позиция внутри дня) смотрят сегодняшний бар, проверки по закрытию — закрытые (15.12: clock 15:30
+        # по уровню, поставленному днём, молчал до 16:07).
+        set_day = date.fromisoformat(lv["set"]) if "set" in lv else None
+        if set_day and df.index[-1].date() < set_day:
             continue
+        closed_ok = not closed.empty and not (set_day and closed.index[-1].date() < set_day)
         if lv["kind"] == "clock":
             if now_et.date() == date.fromisoformat(lv["deadline"]) and now_et.strftime("%H:%M") >= lv["at"]:
                 hits.append((lv, f"{lv['at']} ET — цена {df['Close'].iloc[-1]:.2f}", lv["id"]))
             continue
         above = lv["side"] == "above"
         if lv["kind"] == "time":
-            if now_et.date() < date.fromisoformat(lv["deadline"]):
+            if now_et.date() < date.fromisoformat(lv["deadline"]) or not closed_ok:
                 continue
             c = closed["Close"].iloc[-1]
             if (c < lv["price"]) if above else (c > lv["price"]):
@@ -73,6 +77,8 @@ def evaluate(levels, bars, now_et, fired):
             if (x > lv["price"]) if above else (x < lv["price"]):
                 hits.append((lv, f"⚠ внутри дня {x:.2f} — уже за уровнем по закрытию; решится в 16:00 ET",
                              f"{lv['id']}~{now_et:%Y-%m-%d}"))
+        if not closed_ok:
+            continue
         c = closed["Close"].iloc[-1]
         weak_key = f"{lv['id']}@{closed.index[-1]:%Y-%m-%d}"
         if weak_key in fired or not ((c > lv["price"]) if above else (c < lv["price"])):
