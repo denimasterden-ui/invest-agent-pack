@@ -3,8 +3,8 @@
   python day_review.py --trades trades.jsonl [--day YYYY-MM-DD] [--history history.jsonl]
 
 trades.jsonl — по сделке на строку (журнал вне пака):
-  {"id": "...", "ticker": "AVGO", "kind": "call|put|stock", "strike": 365, "expiry": "2026-12-31", "qty": 10,
-   "entry": {"ts": "2026-12-15T09:31-05:00", "price": 12.60, "spot": 358.4}, "exit": {"ts": "...", "price": 10.20},
+  {"id": "...", "ticker": "XYZ", "kind": "call|put|stock", "strike": 100, "expiry": "2026-01-21", "qty": 1,
+   "entry": {"ts": "2026-01-05T09:31-05:00", "price": 3.45, "spot": 98.19}, "exit": {"ts": "...", "price": 2.79},
    "signal": "почему вошли", "regime_at_entry": "RISK-OFF"}
 Цена опциона в «а если бы» — Black-Scholes с IV, выведенной из цены входа и постоянной весь день: оценка, не котировка.
 """
