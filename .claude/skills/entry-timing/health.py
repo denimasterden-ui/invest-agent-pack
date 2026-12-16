@@ -9,6 +9,7 @@
 """
 import json
 import os
+import subprocess
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -49,6 +50,14 @@ def last_regime(now):
     return (now - datetime.fromisoformat(json.loads(last)["ts"])).total_seconds() / 60
 
 
+def service_active(name):
+    """systemd-сервис запущен (tv-вебхук: алерты редкие, свежесть файла ничего не говорит)."""
+    try:
+        return subprocess.run(["systemctl", "is-active", "--quiet", name], timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def runs(day):
     """Запуски Claude-раннера за день ET."""
     if not RUNS.exists():
@@ -81,6 +90,14 @@ def checks(now, offsets):
         out.append(("снимок премаркета", f"нет premarket/{day}.json"))
     if hm >= "09:15" and not (HERE / "premarket" / f"{day}.sent").exists():
         out.append(("Сводка", "не ушла ни от Claude, ни запасной версией"))
+    # Качество Пульса: Claude отработал (rc=0), но в часы рынка решил «вне сессии» — слот потерян молча
+    idle = [r for r in runs(day) if r["task"] == "pulse" and "вне сессии" in (r.get("result") or "")
+            and "09:45" <= f"{datetime.fromisoformat(r['ts']).astimezone(ET):%H:%M}" <= "16:50"]
+    if idle:
+        out.append(("качество Пульса", "Claude ответил «вне сессии» в часы рынка: "
+                    + ", ".join(f"{datetime.fromisoformat(r['ts']).astimezone(ET):%H:%M}" for r in idle[-3:])))
+    if not service_active("invest-tv-webhook"):
+        out.append(("TV-вебхук", "сервис invest-tv-webhook не запущен — алерты TradingView не доходят"))
     bad = [r for r in runs(day) if r.get("rc") != 0]
     if bad:
         out.append(("Claude-раннер", ", ".join(f"{r['task']} {datetime.fromisoformat(r['ts']).astimezone(ET):%H:%M} rc={r.get('rc')}" for r in bad[-3:])))
@@ -120,7 +137,7 @@ def status(now=None):
         ("Движок MVP", 1, "движок MVP", mtime(LOGS[3]), None),
         ("Снимок премаркета", 0, "снимок премаркета", mtime(HERE / "premarket" / f"{day}.json"), None),
         ("Сводка", 2, "Сводка", mtime(sent), "ушла запасной без Claude" if rep["svodka"] == "запасная без Claude" else None),
-        ("Пульс", 2, "Пульс", last(pulse),
+        ("Пульс", 2, ("Пульс", "качество Пульса"), last(pulse),
          f"сегодня без Claude {rep['pulse']['server']} из {rep['pulse']['server'] + rep['pulse']['claude']}"
          if rep["pulse"]["server"] else None),
         ("Ретро дня", 8, None, last(retro),
@@ -128,14 +145,16 @@ def status(now=None):
                                     (now - datetime.fromisoformat(retro[-1]["ts"])).total_seconds() > 30 * 3600) else None),
         ("Claude-раннер", 4, "Claude-раннер", last(runs(day)), None),
         ("Обратная связь (TG)", 8, "обратная связь", mtime(POLL), None),
+        ("TV-вебхук", 2, "TV-вебхук", mtime(HERE / "tv_alerts.jsonl"), None),
         ("Ошибки в логах", 5, None, None,
          ", ".join(f"{k} ×{v['times']}" for k, v in rep["fails"].items() if k.startswith("ошибки")) or None),
     ]
     out = []
     for stage, layer, key, seen, warn in rows:
-        state = "fail" if key in fails else "warn" if warn else "idle" if et.weekday() > 4 else "ok"
-        out.append({"stage": stage, "layer": layer, "state": state, "last": seen,
-                    "detail": fails.get(key) or warn or ""})
+        keys = key if isinstance(key, tuple) else (key,)
+        hit = "; ".join(fails[k] for k in keys if k in fails)
+        state = "fail" if hit else "warn" if warn else "idle" if et.weekday() > 4 else "ok"
+        out.append({"stage": stage, "layer": layer, "state": state, "last": seen, "detail": hit or warn or ""})
     today = runs(day)
     rep["runner"] = {t: {"ok": sum(r["task"] == t and r.get("rc") == 0 for r in today),
                          "runs": sum(r["task"] == t for r in today),

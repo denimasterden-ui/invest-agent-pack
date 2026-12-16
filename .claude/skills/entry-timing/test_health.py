@@ -23,7 +23,8 @@ class Health(unittest.TestCase):
             health, REGIME=self.tmp / "regime", NEWS=self.tmp / "news", HERE=self.tmp / "here",
             HEALTH=self.tmp / "regime/health.jsonl", STATE=self.tmp / "regime/health_state.json",
             DELIVERIES=self.tmp / "news/deliveries.jsonl", STATUS=self.tmp / "regime/status.json",
-            RUNS=self.tmp / "regime/runs.jsonl", POLL=self.tmp / "news/feedback.poll", LOGS=[self.tmp / "log" / n for n in ("a", "b", "c", "engine")])
+            RUNS=self.tmp / "regime/runs.jsonl", POLL=self.tmp / "news/feedback.poll", LOGS=[self.tmp / "log" / n for n in ("a", "b", "c", "engine")],
+            service_active=lambda name: True)
         self.p.start()
         self.addCleanup(self.p.stop)
 
@@ -115,6 +116,20 @@ class Health(unittest.TestCase):
         self.assertEqual(health.checks(SESSION, {})[0][1], "ни одной доставки слота за сегодня")
         st = {r["stage"]: r["state"] for r in health.status(SESSION)["stages"]}
         self.assertEqual(st["Пульс"], "fail")
+
+
+    def test_pulse_out_of_session_in_market_hours_is_quality_fail(self):
+        self.healthy()
+        health.RUNS.write_text(json.dumps({"ts": "2026-12-15T15:43+00:00", "task": "pulse", "rc": 0, "result": "вне сессии"}) + "\n"
+                               + json.dumps({"ts": "2026-12-15T03:05+00:00", "task": "pulse", "rc": 0, "result": "вне сессии"}) + "\n")
+        self.assertEqual(health.checks(SESSION, {}), [("качество Пульса", "Claude ответил «вне сессии» в часы рынка: 10:43")])
+        st = {r["stage"]: r for r in health.status(SESSION)["stages"]}
+        self.assertEqual((st["Пульс"]["state"], st["Пульс"]["detail"]), ("fail", "Claude ответил «вне сессии» в часы рынка: 10:43"))
+
+    def test_tv_webhook_down_fails(self):
+        self.healthy()
+        with unittest.mock.patch.object(health, "service_active", return_value=False):
+            self.assertEqual(health.checks(SESSION, {})[0][0], "TV-вебхук")
 
 
 if __name__ == "__main__":
