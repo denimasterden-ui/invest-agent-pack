@@ -23,6 +23,9 @@
 (regime.json), с защитой от дребезга (за порог на ≥0.1% и 3 минуты). Смена — сразу в TG. Официальный режим —
 светофор; живой — опережающая оценка. Кривая VIX в TV без входа с задержкой — берётся у светофора.
 
+Движок режима (MVP): если задан MVP_CARDS (карточки движка раз в 30 мин), его метка, Score и оси идут в карточку,
+сигналы и «охрана»; смена метки — сразу в TG с объяснением (оси, чего ждёт).
+
 Стоп, тейки и зона — по цене бумаги. Путы — зеркально (стоп выше, тейк ниже). P/L опциона — оценка Black-Scholes
 с IV из цены входа (≈). Решение о сделке за Денисом: сервис только сообщает.
 """
@@ -47,6 +50,8 @@ MAX_WATCH = 10                          # присмотр — ограниче�
 LIVE = {"S&P 500": "^GSPC", "NDX": "^NDX", "VIX": "^VIX", "HYG · кредит": "HYG", "Доллар DXY": "DX-Y.NYB",
         "10-летние UST": "^TNX", "BIZD · частный кредит": "BIZD", "GLD · делевередж": "GLD"}
 BAND, HOLD = 0.001, 180
+MVP_CARDS = Path(os.environ["MVP_CARDS"]) if os.environ.get("MVP_CARDS") else None
+MVP_FRESH = 5400                        # карточка MVP старше 1.5 ч — не показываем
 WINDOW = 900                            # окно режима: 15 мин после выхода live-режима из RISK-OFF                 # дребезг ламп: за порог на 0.1% (10y — 0.02 п.п.) и 3 минуты
 NEAR = 0.003                            # «у стопа» — ближе 0.3%
 BOUNCE = 0.005                          # сигнал входа — отскок от лоя в зоне на 0.5%
@@ -241,7 +246,9 @@ def day_card(t, now, spot, inputs=None):
            f"Зона входа {c['lo']:g}–{c['hi']:g} ({zsrc}) · тейк {c['tps'][0]:g} / {c['tps'][1]:g} · стоп {c['break']:g}\n"
            f"Уровни сторожа: отмена {f'{cancel[0]:g} ({cancel[1]})' if cancel else '—'}, продолжение "
            f"{f'{cont[0]:g} ({cont[1]})' if cont else '—'} · опционы: {cls}"
-           + (f" · сейчас {spot:g}" if spot else "") + "\nМетод на проверке. Решение за тобой.")
+           + (f" · сейчас {spot:g}" if spot else "")
+           + (f"\nРежим: {mvp_short(m)} · {m.get('axes', '')}" if (m := mvp_now(now)) else "")
+           + "\nМетод на проверке. Решение за тобой.")
     return c, msg
 
 
@@ -360,6 +367,8 @@ def summary(w, quotes):
              + (f" · тейк {', '.join(f'{x:g}' for x in p['tps'])}" if p["tps"] else "") for p in w["positions"]]
     lines += [f"👀 {c['ticker']} зона {c['lo']:g}–{c['hi']:g}" + (f" · тейк {c['tps'][0]:g}/{c['tps'][1]:g} · стоп {c['break']:g}"
               if c.get("method") == "day" else "") + f" · сейчас {px(c['ticker'])}" for c in w["candidates"]]
+    if (m := mvp_now()):
+        lines.append(f"🧭 {mvp_short(m)} · {m.get('axes', '')}")
     live = load(STATE, {}).get("live", {})
     if live.get("regime"):
         lines.append(f"🔄 Финусловия live: {live['regime']}" + (f" (с {live['since']} ET)" if live.get("since") else ""))
@@ -376,10 +385,48 @@ def option_pnl(p, s, now):
     return (dr.bs(p["kind"], s, p["strike"], dr.years(now, p["expiry"]), sig) - p["price"]) * p["qty"] * 100
 
 
+def mvp_now(now=None, path=None):
+    """Последняя карточка движка режима → {label, score, axes, waiting, at} или None (нет/протухла)."""
+    path = path or MVP_CARDS
+    if not path or not path.exists():
+        return None
+    now = now or datetime.now(timezone.utc)
+    for line in reversed(path.read_text().splitlines()[-50:]):
+        try:
+            m = json.loads(line).get("mvp")
+        except ValueError:
+            continue
+        if m and m.get("label"):
+            if (now - datetime.fromisoformat(m["at"])).total_seconds() > MVP_FRESH:
+                return None
+            return m
+    return None
+
+
+def mvp_short(m):
+    return f"MVP {m['label']} · Score {m['score']:.0f}" if m else ""
+
+
+def mvp_change(st, now, path=None):
+    """Смена метки MVP → текст для TG (с объяснением) или None. Первая увиденная метка не сообщается."""
+    m = mvp_now(now, path)
+    if not m:
+        return None
+    prev, st["mvp"] = st.get("mvp"), {"label": m["label"], "score": m["score"]}
+    if not prev or prev["label"] == m["label"]:
+        return None
+    why = "\n".join(f"ждём: {w}" for w in m.get("waiting", [])[:2])
+    mods = " · ".join(f"{k} {v:.0f}" for k, v in (m.get("modules") or {}).items())
+    return (f"🧭 Режим MVP: {prev['label']} → {m['label']} · Score {prev['score']:.0f} → {m['score']:.0f}\n"
+            f"Почему: {m.get('axes', '—')}\nМодули: {mods}" + (f"\n{why}" if why else ""))
+
+
 def regime_line(st=None):
     live = (st or {}).get("live", {}).get("regime")
+    mv = (st or {}).get("mvp")
+    tail = f" · MVP {mv['label']} {mv['score']:.0f}" if mv else ""
     if live:
-        return f"Финусловия live {live}" + (" — сигнал против режима" if live == "RISK-OFF" else "")
+        return f"Финусловия live {live}" + (" — сигнал против режима" if live == "RISK-OFF" else "") + tail
     try:
         rows = load(REGIME, {"rows": []})["rows"]
         r = next(x["regime"] for x in rows if x.get("track") == "Финусловия")
@@ -485,6 +532,13 @@ def evaluate(w, quotes, st, now):
         if was == "RISK-OFF" and st["live"]["regime"] != "RISK-OFF":
             st["window"] = now.timestamp()
 
+    try:
+        mmsg = mvp_change(st, now)
+    except (OSError, KeyError, ValueError, TypeError):
+        mmsg = None
+    if mmsg and et.weekday() < 5 and "09:25" <= et.strftime("%H:%M") <= "16:05":
+        out.append((f"mvp:{now.timestamp():.0f}", mmsg))
+
     def fire(key, text):
         if key not in st["fired"]:
             st["fired"].append(key)
@@ -538,6 +592,9 @@ def evaluate(w, quotes, st, now):
 
 def log_signal(key, text, w, quotes, st, now):
     t, kind = key.split(":", 1)
+    if t == "mvp":
+        jlog({"type": "mvp", **st.get("mvp", {}), "text": text.split("\n")[0]}, now)
+        return
     if t == "live":
         jlog({"type": "live", "regime": st.get("live", {}).get("regime"), "text": text.split("\n")[0]}, now)
         return

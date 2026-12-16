@@ -334,5 +334,31 @@ class Pending(unittest.TestCase):
         self.assertEqual(json.loads(w.read_text())["pending"], [])
 
 
+class MVP(unittest.TestCase):
+    def card(self, path, label, score, at="2026-01-05T09:37:00-05:00"):
+        with open(path, "a") as f:
+            f.write(json.dumps({"kind": "card", "mvp": {"at": at, "label": label, "score": score, "axes": "импульс X · стресс 45",
+                                                        "waiting": ["стресс ≥ 60"], "modules": {"credit": 50.1}}}) + "\n")
+            f.write(json.dumps({"kind": "sent", "to": "tg"}) + "\n")
+
+    def test_change_message_with_why_and_regime_line(self):
+        p = Path(tempfile.mkdtemp()) / "cards.jsonl"
+        st = {}
+        self.card(p, "Рост/рефляция", 47)
+        self.assertIsNone(rw.mvp_change(st, NOW, p))                       # первая метка — без сообщения
+        self.card(p, "Growth Scare", 41, "2026-01-05T09:58:00-05:00")
+        msg = rw.mvp_change(st, NOW, p)
+        self.assertIn("Режим MVP: Рост/рефляция → Growth Scare · Score 47 → 41", msg)
+        self.assertIn("Почему: импульс X · стресс 45", msg)
+        self.assertIn("ждём: стресс ≥ 60", msg)
+        st["live"] = {"regime": "НЕЙТРАЛЬ"}
+        self.assertEqual(rw.regime_line(st), "Финусловия live НЕЙТРАЛЬ · MVP Growth Scare 41")
+
+    def test_stale_card_ignored(self):
+        p = Path(tempfile.mkdtemp()) / "cards.jsonl"
+        self.card(p, "Growth Scare", 41, "2026-01-05T06:00:00-05:00")       # 4 ч назад
+        self.assertIsNone(rw.mvp_now(NOW, p))
+
+
 if __name__ == "__main__":
     unittest.main()
