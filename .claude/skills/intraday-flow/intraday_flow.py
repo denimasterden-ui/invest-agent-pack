@@ -36,7 +36,7 @@ def updown(p, v):
 def load(tickers, days="5d"):
     d = yf.download(tickers, period=days, interval="1m", progress=False, auto_adjust=False)
     d.index = d.index.tz_convert(ET)
-    return d["Close"], d["Volume"]
+    return d["Close"], d["Volume"], d["Open"]
 
 
 def split(close, vol, t):
@@ -54,19 +54,21 @@ def split(close, vol, t):
     return c[today], v[today], (prev.iloc[-1] if len(prev) else float("nan"))
 
 
-def row(close, vol, t):
+def row(close, vol, t, opn=None):
     c, v, pc = split(close, vol, t)
     if not len(c):
         return None
     n = c.iloc[-1]
     back = lambda m: pct(n, c[c.index <= c.index[-1] - pd.Timedelta(minutes=m)].iloc[-1]) if (c.index <= c.index[-1] - pd.Timedelta(minutes=m)).any() else float("nan")
-    return dict(t=t, px=n, prev=pct(n, pc), open=pct(n, c.iloc[0]), m15=back(15), m30=back(30),
+    return dict(t=t, px=n, prev=pct(n, pc), open=pct(n, opn[t].get(c.index[0], c.iloc[0]) if opn is not None else c.iloc[0]), m15=back(15), m30=back(30),
                 lo=c.min(), hi=c.max(), at=c.index[-1].strftime("%H:%M"), c=c, v=v)
 
 
 def same_window_volume(t, now):
     """Объём с 09:30 до now: сегодня / среднее 10 прошлых дней за то же окно."""
     d = yf.download(t, period="1mo", interval="5m", progress=False)
+    if d.empty:   # yfinance иногда не отдаёт — не валим весь снимок
+        return float("nan")
     d.index = d.index.tz_convert(ET)
     v = d["Volume"].iloc[:, 0] if isinstance(d["Volume"], pd.DataFrame) else d["Volume"]
     w = v[(v.index.time >= time(9, 30)) & (v.index.time <= now)]
@@ -79,8 +81,8 @@ def main(argv):
     peers = argv[argv.index("--peers") + 1].upper().split(",") if "--peers" in argv else []
     wl = sorted({t for g in json.load(open(WATCHLIST))["groups"].values() for t in g}) if os.path.exists(WATCHLIST) else []
     names = list(dict.fromkeys(BOARD + MACRO + focus + peers + wl))
-    close, vol = load(names)
-    R = {t: r for t in names if t in close and (r := row(close, vol, t))}
+    close, vol, opn = load(names)
+    R = {t: r for t in names if t in close and (r := row(close, vol, t, opn))}
 
     first = R.get("SPY")
     print(f"Снимок {first['at'] if first else '?'} ET · данные yfinance 1m"
@@ -120,7 +122,7 @@ def main(argv):
     if os.path.exists(LEVELS):
         near = []
         for l in json.load(open(LEVELS))["levels"]:
-            if l["ticker"] in R:
+            if l["ticker"] in R and "price" in l:   # clock-напоминания без цены
                 d = pct(R[l["ticker"]]["px"], l["price"])
                 if abs(d) <= 3:
                     near.append(f"  {l['id']:16} {l['price']:>9} ({'закр.' if l.get('basis') == 'close' else 'касание'}) · цена {R[l['ticker']]['px']:.2f} · {d:+.2f}%")
