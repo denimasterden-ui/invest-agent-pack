@@ -60,6 +60,16 @@ def profile(bars, prev_close, implied_move, iv=None, hv20=None, now=None):
     return out
 
 
+def hv_ex_gap(closes):
+    """HV20 без одного отчётного гэпа: самый большой |ход| выкидывается, если он > 3× медианы. Иначе после отчёта HV
+    раздут на месяц, и опционы ложно выглядят «дешёвыми» (15.12: IV/HV < 0.9 при реально средних ценах)."""
+    rets = [math.log(a / b) for a, b in zip(closes[1:], closes[:-1])]
+    big = max(rets, key=abs)
+    if abs(big) > 3 * sorted(abs(r) for r in rets)[len(rets) // 2]:
+        rets.remove(big)
+    return (sum(r * r for r in rets) / len(rets)) ** 0.5 * math.sqrt(252)
+
+
 def fetch(ticker, now):
     prev_close, move, iv, hv20, bars = inputs(ticker, now)
     out = profile(bars, prev_close, move, iv, hv20, now)
@@ -84,8 +94,7 @@ def inputs(ticker, now):
     if daily.index[-1].date() != d[d.index.date < day].index[-1].date():
         raise ValueError("нет закрытия прошлой сессии")
     prev_close = float(daily.Close.iloc[-1])
-    rets = [math.log(a / b) for a, b in zip(daily.Close.iloc[-20:], daily.Close.iloc[-21:-1])]
-    hv20 = (sum(r * r for r in rets) / len(rets)) ** 0.5 * math.sqrt(252)
+    hv20 = hv_ex_gap([float(x) for x in daily.Close.iloc[-21:]])
     m = t.history(period="1d", interval="5m")
     m.index = m.index.tz_convert(ET)
     m = m[(m.index.date == day) & (m.index.strftime("%H:%M") >= "09:30") & (m.index.strftime("%H:%M") < "16:00")]

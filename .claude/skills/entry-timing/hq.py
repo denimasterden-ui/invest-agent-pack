@@ -116,6 +116,22 @@ def trading_days_left(expiry, today):
     return int(np.busday_count(today, expiry))
 
 
+def guard_positions(path, cfg, have):
+    """Позиции с охраны (команда боту «взял …», rt_watch.json) — в штаб. Стратегия — та, в чьей корзине тикер;
+    тикер вне корзин виден в строке «Позиции», но ВЫХОД по нему штаб не считает."""
+    if not path.exists():
+        return []
+    out = []
+    for p in json.loads(path.read_text()).get("positions", []):
+        if p["ticker"] in have:
+            continue
+        s = next((s["id"] for s in cfg["strategies"] if p["ticker"] in s["basket"]), None)
+        inst = "акции" if p["kind"] == "stock" else f"{p['strike']:g}{'C' if p['kind'] == 'call' else 'P'}"
+        out.append({"ticker": p["ticker"], "strategy": s, "instrument": f"{inst} ×{p['qty']}", "expiry": p.get("expiry"),
+                    "from": "охрана"})
+    return out
+
+
 def run(cfg, rows, prices, positions, state, now, closed):
     ctx = Ctx(rows, prices, closed, state.get("streak", {}))
     bud, why = budget(cfg["budget"], ctx)
@@ -308,6 +324,7 @@ def main():
         if prices[t].empty:
             prices[t] = yf.Ticker(t).history(period="6mo")
     positions = json.loads(POSITIONS.read_text()) if POSITIONS.exists() else []
+    positions += guard_positions(HERE / "rt_watch.json", cfg, {p["ticker"] for p in positions})
     state = json.loads(STATE.read_text()) if STATE.exists() else {}
     now = datetime.now(ET)
     r = run(cfg, rows, prices, positions, state, now, session_closed())

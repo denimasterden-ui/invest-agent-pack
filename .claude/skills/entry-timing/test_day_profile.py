@@ -28,5 +28,18 @@ class Profile(unittest.TestCase):
         self.assertEqual(dp.profile(bars, 352.0, 6.0, iv=0.3, hv20=0.4)["type"], "тренд вниз")
 
 
+class HV(unittest.TestCase):
+    def test_earnings_gap_dropped_from_hv(self):
+        import math
+        c = [100.0]
+        for i in range(20):
+            c.append(c[-1] * (1.01 if i % 2 else 0.99))
+        flat = dp.hv_ex_gap(c)
+        c[10:] = [x * 1.12 for x in c[10:]]                     # гэп +12% в середине окна
+        self.assertAlmostEqual(dp.hv_ex_gap(c), flat, delta=0.02)
+        raw = (sum(math.log(a / b) ** 2 for a, b in zip(c[1:], c[:-1])) / 20) ** 0.5 * math.sqrt(252)
+        self.assertGreater(raw, 2 * flat)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -194,5 +194,17 @@ class TestDrafts(unittest.TestCase):
         self.assertIn(f"черновик: {ORCL_RPO}", c)
 
 
+class TestGuardPositions(unittest.TestCase):
+    def test_guard_positions_mapped_to_basket_strategy(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "rt.json").write_text(json.dumps({"positions": [
+            {"ticker": "XYZ", "kind": "call", "strike": 105.0, "qty": 2, "expiry": "2026-01-16"},
+            {"ticker": "QQQ", "kind": "stock", "qty": 10}, {"ticker": "OLD", "kind": "stock", "qty": 1}]}))
+        cfg = {"strategies": [{"id": "strong", "basket": {"XYZ": {}}}]}
+        got = hq.guard_positions(d / "rt.json", cfg, {"OLD"})
+        self.assertEqual([(p["ticker"], p["strategy"], p["instrument"], p["expiry"]) for p in got],
+                         [("XYZ", "strong", "105C ×2", "2026-01-16"), ("QQQ", None, "акции ×10", None)])
+
+
 if __name__ == "__main__":
     unittest.main()
