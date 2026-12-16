@@ -18,3 +18,5 @@ invest-dashboard/agent-run/runs/
 
 # Копии скиллов для других агентов (Codex/Cursor) — генерятся локально, источник правды .claude/skills
 .agents/
+# рабочие черновики вердиктов (hq.py)
+.claude/skills/entry-timing/verdict_drafts.json

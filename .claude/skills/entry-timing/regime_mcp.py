@@ -15,6 +15,7 @@ REGIME_JSON = Path("/opt/invest-regime/regime.json")
 HISTORY = Path("/root/.cache/invest-regime/history.jsonl")
 BOARD_JSON = Path("/opt/invest-regime/board.json")         # watch_board.py из news_cron.sh
 WATCHLIST_JSON = Path("/opt/invest-regime/watchlist.json")  # мастер-список наблюдения (правка — scp из чата)
+TV_ALERTS = Path("/opt/invest-regime/tv_alerts.jsonl")      # tv_webhook.py: алерты TradingView в реальном времени
 GRACE = timedelta(minutes=10)                             # прогон идёт до ~5 мин; позже — считаем, что не прошёл
 
 
@@ -81,6 +82,15 @@ def schedule(now, history):
     return rows
 
 
+def tv_alerts(now, hours=24, path=TV_ALERTS):
+    """Алерты TradingView за последние hours часов, свежие сверху."""
+    if not path.exists():
+        return []
+    cut = now - timedelta(hours=hours)
+    rows = [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
+    return [r for r in reversed(rows) if datetime.fromisoformat(r["at"]) >= cut]
+
+
 def read_history():
     if not HISTORY.exists():
         return []
@@ -127,6 +137,11 @@ def build_server():
               annotations=ro)
     def watch_levels() -> dict:
         return {"rows": json.loads(BOARD_JSON.read_text())["levels"]}
+
+    @srv.tool(description="Алерты TradingView (webhook, реальное время) за последние hours часов: время UTC, тикер, "
+                          "цена, таймфрейм, текст алерта Дениса. Свежие сверху.", annotations=ro)
+    def tv_alerts_recent(hours: float = 24) -> dict:
+        return {"rows": tv_alerts(datetime.now(timezone.utc), hours)}
 
     @srv.tool(description="Здоровье всего контура: звенья цепочки (данные → сторожа → Claude-задачи → доставка в TG → "
                           "Ретро) — состояние ok/warn/fail/idle, когда отработало последний раз, что не так; "
