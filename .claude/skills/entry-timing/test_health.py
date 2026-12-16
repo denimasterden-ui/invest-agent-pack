@@ -1,0 +1,81 @@
+"""Тесты здоровья контура — без сети.  Запуск: "$INVEST_PY" .claude/skills/entry-timing/test_health.py -v"""
+import json
+import os
+import sys
+import tempfile
+import unittest
+import unittest.mock
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import health  # noqa: E402
+
+SESSION = datetime(2026, 12, 15, 17, 0, tzinfo=timezone.utc)   # 12:00 ET, вторник
+
+
+class Health(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        for d in ("regime", "news", "here", "here/premarket", "log"):
+            (self.tmp / d).mkdir()
+        self.p = unittest.mock.patch.multiple(
+            health, REGIME=self.tmp / "regime", NEWS=self.tmp / "news", HERE=self.tmp / "here",
+            HEALTH=self.tmp / "regime/health.jsonl", STATE=self.tmp / "regime/health_state.json",
+            DELIVERIES=self.tmp / "news/deliveries.jsonl", LOGS=[self.tmp / "log" / n for n in ("a", "b", "c", "engine")])
+        self.p.start()
+        self.addCleanup(self.p.stop)
+
+    def touch(self, rel, text="x", at=SESSION):
+        f = self.tmp / rel
+        f.write_text(text)
+        os.utime(f, (at.timestamp(), at.timestamp()))
+        return f
+
+    def healthy(self):
+        self.touch("news/stories.json"), self.touch("here/board.json"), self.touch("log/engine")
+        self.touch("here/premarket/2026-12-15.json"), self.touch("here/premarket/2026-12-15.sent")
+        self.touch("regime/history.jsonl", json.dumps({"ts": "2026-12-15T11:37-05:00"}) + "\n")
+
+    def test_all_fresh_no_fails(self):
+        self.healthy()
+        self.assertEqual(health.checks(SESSION, {}), [])
+
+    def test_stale_regime_missing_svodka_and_traceback(self):
+        self.healthy()
+        self.touch("regime/history.jsonl", json.dumps({"ts": "2026-12-15T10:37-05:00"}) + "\n")
+        (self.tmp / "here/premarket/2026-12-15.sent").unlink()
+        log = self.touch("log/a", "ok\n")
+        offsets = {}
+        health.checks(SESSION, offsets)                        # первая проверка запоминает конец лога
+        log.write_text("ok\nTraceback (most recent call last)\n")
+        names = [n for n, _ in health.checks(SESSION, offsets)]
+        self.assertEqual(names, ["светофор", "Сводка", "ошибки a"])
+
+    def test_weekend_silent(self):
+        self.assertEqual(health.checks(datetime(2026, 12, 19, 17, tzinfo=timezone.utc), {}), [])
+
+    def test_alert_once_a_day_per_check(self):
+        sent = []
+        nq = unittest.mock.MagicMock(send=sent.append)
+        with unittest.mock.patch.dict(sys.modules, {"news_queue": nq}):
+            health.check(SESSION)
+            health.check(SESSION)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("Сводка", sent[0])
+        self.assertEqual(len(health.HEALTH.read_text().splitlines()), 2)
+
+    def test_day_report_counts_pulse_and_svodka(self):
+        self.touch("here/premarket/2026-12-15.sent", "fallback\n🌅 Сводка")
+        rows = [{"ts": "2026-12-15T15:12+00:00", "how": "claude", "outbox": ["x-1-regime.txt"]},
+                {"ts": "2026-12-15T15:58+00:00", "how": "server", "outbox": ["y-1-regime.txt"]},
+                {"ts": "2026-12-15T23:00+00:00", "how": "claude", "outbox": []},
+                {"ts": "2026-12-14T15:12+00:00", "how": "server", "outbox": ["z"]}]
+        health.DELIVERIES.write_text("\n".join(json.dumps(r) for r in rows))
+        r = health.day_report(datetime(2026, 12, 15).date())
+        self.assertEqual(r["pulse"], {"claude": 1, "server": 1, "news_only": 1})
+        self.assertEqual(r["svodka"], "запасная без Claude")
+
+
+if __name__ == "__main__":
+    unittest.main()

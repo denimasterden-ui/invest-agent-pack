@@ -59,5 +59,26 @@ class Queue(unittest.TestCase):
             self.assertEqual(nq.stale_outbox(NOW, 15), [old])
 
 
+    def test_delivery_logged_claude_and_server(self):
+        import io
+        import os
+        import tempfile
+        tmp = Path(tempfile.mkdtemp())
+        box = tmp / "box"
+        box.mkdir()
+        (box / "a-1-regime.txt").write_text("x")
+        (box / "b-1-regime.txt").write_text("y")
+        os.utime(box / "b-1-regime.txt", (0, 0))
+        with unittest.mock.patch.multiple(nq, OUTBOX=box, DELIVERIES=tmp / "d.jsonl", PUBLISHED=tmp / "p.json",
+                                          STORIES=tmp / "s.json", BOARD=tmp / "b.json", send=lambda *a, **k: None,
+                                          load_env=lambda: None):
+            sys.stdin = io.StringIO("Пульс")
+            nq.main(["publish", "--ids", "n1", "--outbox", "a-1-regime.txt"])
+            nq.main(["flush", "--older", "15"])
+            rows = [__import__("json").loads(r) for r in (tmp / "d.jsonl").read_text().splitlines()]
+        self.assertEqual([(r["how"], r["outbox"]) for r in rows],
+                         [("claude", ["a-1-regime.txt"]), ("server", ["b-1-regime.txt"])])
+
+
 if __name__ == "__main__":
     unittest.main()

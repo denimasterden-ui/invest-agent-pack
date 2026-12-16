@@ -25,6 +25,7 @@ from pathlib import Path
 HERE = Path(__file__).parent
 STORIES = Path.home() / ".cache" / "invest-news" / "stories.json"
 PUBLISHED = Path.home() / ".cache" / "invest-news" / "published.json"
+DELIVERIES = Path.home() / ".cache" / "invest-news" / "deliveries.jsonl"   # кто отправил слот — для health.py / «Ретро»
 BOARD = Path(os.environ.get("BOARD_FILE", HERE / "board.json"))
 OUTBOX = Path(os.environ.get("TG_OUTBOX", HERE / "outbox"))
 SIGN_KEYS = ("price", "chg_pct", "signal_label", "base_label", "p_iv15", "group")
@@ -81,6 +82,12 @@ def send(text, silent=False):
                            timeout=15)
 
 
+def log_delivery(now, how, outbox):
+    DELIVERIES.parent.mkdir(parents=True, exist_ok=True)
+    with DELIVERIES.open("a") as fh:
+        fh.write(json.dumps({"ts": now.isoformat(timespec="minutes"), "how": how, "outbox": outbox}) + "\n")
+
+
 def load_env():
     env = HERE / ".env"
     if env.exists():
@@ -119,6 +126,7 @@ def main(argv):
              + "\n\nРешение за тобой, я не советник.")
         for f in files:
             f.unlink()
+        log_delivery(now, "server", [f.name for f in files])
         print(f"досылка: {len(files)} из ящика")
         return 0
     elif cmd == "publish":
@@ -134,6 +142,7 @@ def main(argv):
             for name in (argv[argv.index("--outbox") + 1].split(",") if "--outbox" in argv else []):
                 if name and (OUTBOX / Path(name).name).exists():
                     (OUTBOX / Path(name).name).unlink()
+            log_delivery(now, "claude", [n for n in (argv[argv.index("--outbox") + 1].split(",") if "--outbox" in argv else []) if n])
         print(f"{'dry: ' if '--dry' in argv else ''}отправлено, помечено {len(ids)}")
         return 0
     else:
