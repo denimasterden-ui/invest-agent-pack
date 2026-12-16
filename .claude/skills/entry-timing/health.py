@@ -8,6 +8,7 @@
 Время — по ET внутри скрипта: переход на летнее время правки cron не требует.
 """
 import json
+import os
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -21,6 +22,8 @@ HEALTH = REGIME / "health.jsonl"
 STATE = REGIME / "health_state.json"
 STATUS = REGIME / "status.json"
 DELIVERIES = NEWS / "deliveries.jsonl"
+RUNS = Path(os.environ.get("RUNS_FILE", "/opt/invest-runs/runs.jsonl"))          # Claude-раннер: итог каждого запуска
+POLL = Path(os.environ.get("FEEDBACK_FILE", NEWS / "feedback.jsonl")).with_suffix(".poll")   # пульс feedback.py poll
 LOGS = [Path("/var/log") / n for n in ("invest-regime.log", "invest-news.log", "invest-premarket.log", "regime-engine.log")]
 
 
@@ -46,6 +49,14 @@ def last_regime(now):
     return (now - datetime.fromisoformat(json.loads(last)["ts"])).total_seconds() / 60
 
 
+def runs(day):
+    """Запуски Claude-раннера за день ET."""
+    if not RUNS.exists():
+        return []
+    rows = [json.loads(x) for x in RUNS.read_text().splitlines() if x.strip()]
+    return [r for r in rows if datetime.fromisoformat(r["ts"]).astimezone(ET).date() == day]
+
+
 def checks(now, offsets):
     """Список (проверка, что не так) на момент now. offsets — позиции логов с прошлой проверки (меняется на месте)."""
     et = now.astimezone(ET)
@@ -63,6 +74,10 @@ def checks(now, offsets):
         out.append(("снимок премаркета", f"нет premarket/{day}.json"))
     if hm >= "09:15" and not (HERE / "premarket" / f"{day}.sent").exists():
         out.append(("Сводка", "не ушла ни от Claude, ни запасной версией"))
+    bad = [r for r in runs(day) if r.get("rc") != 0]
+    if bad:
+        out.append(("Claude-раннер", ", ".join(f"{r['task']} {datetime.fromisoformat(r['ts']).astimezone(ET):%H:%M} rc={r.get('rc')}" for r in bad[-3:])))
+    out.append(stale("обратная связь", POLL, now, 15))
     for log in LOGS:
         if not log.exists():
             continue
@@ -104,6 +119,8 @@ def status(now=None):
         ("Ретро дня", 8, None, last(retro),
          "не было больше 30 ч" if et.weekday() in (1, 2, 3, 4, 5) and (not retro or
                                     (now - datetime.fromisoformat(retro[-1]["ts"])).total_seconds() > 30 * 3600) else None),
+        ("Claude-раннер", 4, "Claude-раннер", last(runs(day)), None),
+        ("Обратная связь (TG)", 8, "обратная связь", mtime(POLL), None),
         ("Ошибки в логах", 5, None, None,
          ", ".join(f"{k} ×{v['times']}" for k, v in rep["fails"].items() if k.startswith("ошибки")) or None),
     ]
@@ -112,6 +129,11 @@ def status(now=None):
         state = "fail" if key in fails else "warn" if warn else "idle" if et.weekday() > 4 else "ok"
         out.append({"stage": stage, "layer": layer, "state": state, "last": seen,
                     "detail": fails.get(key) or warn or ""})
+    today = runs(day)
+    rep["runner"] = {t: {"ok": sum(r["task"] == t and r.get("rc") == 0 for r in today),
+                         "runs": sum(r["task"] == t for r in today),
+                         "out_tokens": sum(r.get("out_tokens") or 0 for r in today if r["task"] == t)}
+                     for t in dict.fromkeys(r["task"] for r in today)}
     return {"as_of": now.isoformat(timespec="minutes"), "stages": out, "today": rep}
 
 

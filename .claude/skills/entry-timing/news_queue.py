@@ -135,6 +135,10 @@ def main(argv):
         text = sys.stdin.read().strip()
         if not text:
             raise SystemExit("пустой текст — нечего публиковать")
+        names = [n for n in (argv[argv.index("--outbox") + 1].split(",") if "--outbox" in argv else []) if n]
+        if names and not any((OUTBOX / Path(n).name).exists() for n in names):   # мак и сервер: публикует первый
+            print("слот уже опубликован (файлов ящика нет) — второй раз не отправляю")
+            return 5
         if "--dry" not in argv:
             load_env()
             send(text, silent="--silent" in argv)

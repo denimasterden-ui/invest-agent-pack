@@ -22,7 +22,8 @@ class Health(unittest.TestCase):
         self.p = unittest.mock.patch.multiple(
             health, REGIME=self.tmp / "regime", NEWS=self.tmp / "news", HERE=self.tmp / "here",
             HEALTH=self.tmp / "regime/health.jsonl", STATE=self.tmp / "regime/health_state.json",
-            DELIVERIES=self.tmp / "news/deliveries.jsonl", STATUS=self.tmp / "regime/status.json", LOGS=[self.tmp / "log" / n for n in ("a", "b", "c", "engine")])
+            DELIVERIES=self.tmp / "news/deliveries.jsonl", STATUS=self.tmp / "regime/status.json",
+            RUNS=self.tmp / "regime/runs.jsonl", POLL=self.tmp / "news/feedback.poll", LOGS=[self.tmp / "log" / n for n in ("a", "b", "c", "engine")])
         self.p.start()
         self.addCleanup(self.p.stop)
 
@@ -33,7 +34,7 @@ class Health(unittest.TestCase):
         return f
 
     def healthy(self):
-        self.touch("news/stories.json"), self.touch("here/board.json"), self.touch("log/engine")
+        self.touch("news/stories.json"), self.touch("here/board.json"), self.touch("log/engine"), self.touch("news/feedback.poll")
         self.touch("here/premarket/2026-12-15.json"), self.touch("here/premarket/2026-12-15.sent")
         self.touch("regime/history.jsonl", json.dumps({"ts": "2026-12-15T11:37-05:00"}) + "\n")
 
@@ -92,6 +93,17 @@ class Health(unittest.TestCase):
         self.assertEqual(st["Пульс"]["last"], "2026-12-15T15:58+00:00")
         self.assertEqual(st["Ретро дня"]["state"], "ok")
         self.assertEqual(st["Новости · детектор"]["state"], "ok")
+
+
+    def test_runner_failure_alerts_and_counts(self):
+        self.healthy()
+        runs = [{"ts": "2026-12-15T14:43+00:00", "task": "pulse", "rc": 0, "out_tokens": 900},
+                {"ts": "2026-12-15T15:13+00:00", "task": "pulse", "rc": 1, "out_tokens": 0}]
+        health.RUNS.write_text("\n".join(json.dumps(r) for r in runs))
+        self.assertEqual(health.checks(SESSION, {}), [("Claude-раннер", "pulse 10:13 rc=1")])
+        st = health.status(SESSION)
+        self.assertEqual({r["stage"]: r["state"] for r in st["stages"]}["Claude-раннер"], "fail")
+        self.assertEqual(st["today"]["runner"], {"pulse": {"ok": 1, "runs": 2, "out_tokens": 900}})
 
 
 if __name__ == "__main__":

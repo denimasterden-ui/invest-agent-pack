@@ -171,6 +171,9 @@ def publish(argv):
     if datetime.now(ET).strftime("%H:%M") >= "09:30":
         print("сессия США уже открыта (≥ 09:30 ET) — сводка устарела, не отправляю")
         return 3
+    if (DIR / f"{datetime.now(ET).date()}.sent").exists():
+        print("сводка за сегодня уже ушла (Claude или запасная) — второй раз не отправляю")
+        return 4
     ids = argv[argv.index("--ids") + 1] if "--ids" in argv else ""
     mark = argv[argv.index("--mark") + 1] if "--mark" in argv else ""
     r = subprocess.run([PY, "news_queue.py", "publish", "--ids", ids], cwd=HERE, input=text, text=True,

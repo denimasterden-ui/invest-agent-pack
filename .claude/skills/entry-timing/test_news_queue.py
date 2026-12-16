@@ -80,5 +80,16 @@ class Queue(unittest.TestCase):
                          [("claude", ["a-1-regime.txt"]), ("server", ["b-1-regime.txt"])])
 
 
+    def test_publish_refused_when_slot_already_taken(self):
+        import io
+        import tempfile
+        box = Path(tempfile.mkdtemp())
+        sent = []
+        with unittest.mock.patch.multiple(nq, OUTBOX=box, send=lambda *a, **k: sent.append(a), load_env=lambda: None):
+            sys.stdin = io.StringIO("Пульс")
+            self.assertEqual(nq.main(["publish", "--ids", "", "--outbox", "x-1-regime.txt"]), 5)
+        self.assertEqual(sent, [])
+
+
 if __name__ == "__main__":
     unittest.main()

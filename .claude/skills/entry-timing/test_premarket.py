@@ -53,5 +53,19 @@ class Moves(unittest.TestCase):
         self.assertEqual([m["ticker"] for m in b["movers"]], ["ANT"])   # |chg| ≥ 2%
 
 
+class Publish(unittest.TestCase):
+    def test_second_publish_same_day_refused(self):
+        import io
+        import sys
+        d = Path(tempfile.mkdtemp())
+        now = datetime(2026, 12, 16, 7, 55, tzinfo=pm.ET)
+        (d / "2026-12-16.sent").write_text("fallback\n…")
+        with mock.patch.object(pm, "DIR", d), mock.patch.object(pm, "datetime", mock.Mock(now=lambda tz=None: now)), \
+                mock.patch.object(pm.subprocess, "run") as run:
+            sys.stdin = io.StringIO("🌅 Сводка")
+            self.assertEqual(pm.publish([]), 4)
+            run.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
