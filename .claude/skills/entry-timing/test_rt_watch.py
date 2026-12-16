@@ -186,5 +186,45 @@ class DayCard(unittest.TestCase):
             self.assertEqual(rw.recompute_cards(open_, w), [])
 
 
+class Bottom(unittest.TestCase):
+    """Карточка XYZ: зона 96–98, тейк 101/104, стоп 95, отмена 95.5. Время — ET 2026-01-05."""
+    C = {"ticker": "XYZ", "lo": 96.0, "hi": 98.0, "break": 95.0, "tps": [101.0, 104.0], "cancel": 95.5, "method": "day"}
+
+    def tick(self, st, hhmm, px, vol, regime=None):
+        h, m = map(int, hhmm.split(":"))
+        now = datetime(2026, 1, 5, h + 5, m, tzinfo=timezone.utc)
+        if regime:
+            st.setdefault("live", {})["regime"] = regime
+        return [k for k, _ in rw.evaluate({"candidates": [self.C]}, {"XYZ": {"price": px, "t": now.timestamp(), "volume": vol}},
+                                          st, now)]
+
+    def run_day(self, regime):
+        st, got = {}, []
+        for hhmm, px, vol in [("09:31", 99.0, 1000), ("09:40", 97.5, 3000), ("09:50", 96.5, 6000),
+                              ("09:58", 97.0, 7000), ("10:05", 99.2, 9000), ("10:20", 99.6, 9500)]:
+            got += self.tick(st, hhmm, px, vol, regime)
+        return st, got
+
+    def test_bottom_after_zone_below_vwap_reclaim_after_10(self):
+        st, got = self.run_day("НЕЙТРАЛЬ")
+        self.assertEqual(got, ["XYZ:zone", "XYZ:bottom"])         # 09:58 — под VWAP; 10:05 — над VWAP ≈97.4
+        self.assertAlmostEqual(rw.vwap(st, "XYZ", {"price": 99.6, "volume": 9500},
+                                       datetime(2026, 1, 5, 15, 21, tzinfo=timezone.utc).astimezone(rw.ET))[0], 97.6, 1)
+
+    def test_risk_off_gives_almost_then_bottom_on_flip(self):
+        st, got = self.run_day("RISK-OFF")
+        self.assertEqual(got, ["XYZ:zone", "XYZ:almost"])
+        self.assertEqual(self.tick(st, "10:30", 99.5, 9800, "НЕЙТРАЛЬ"), ["XYZ:bottom"])
+
+    def test_no_bottom_before_10_or_above_tp1_or_without_zone(self):
+        st = {}
+        for hhmm, px, vol in [("09:31", 97.0, 1000), ("09:40", 96.5, 3000), ("09:50", 99.0, 6000)]:
+            self.assertNotIn("XYZ:bottom", self.tick(st, hhmm, px, vol, "НЕЙТРАЛЬ"))    # до 10:00
+        self.assertEqual(self.tick(st, "10:10", 101.5, 7000), [])                          # выше тейка 1
+        st = {}
+        for hhmm, px, vol in [("09:31", 99.0, 1000), ("09:50", 98.5, 3000), ("10:10", 99.5, 6000)]:
+            self.assertEqual(self.tick(st, hhmm, px, vol, "НЕЙТРАЛЬ"), [])                 # зону не прошла
+
+
 if __name__ == "__main__":
     unittest.main()

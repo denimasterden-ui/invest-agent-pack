@@ -4,7 +4,9 @@
 Уровни ставятся строгими командами боту в Telegram (их разбирает feedback.py poll, раз в минуту):
 
   смотрю XYZ                         присмотр по методу дня: карточка (зона у ожидаемого лоя, тейк к закрытию и
-                                     хаю, стоп, слом тезиса из сторожа), пересчёт на открытии в 09:35
+                                     хаю, стоп, слом тезиса из сторожа), пересчёт на открытии в 09:35;
+                                     «▶ дно» — зона пройдена, цена была под VWAP и вернулась над ним после 10:00,
+                                     выше уровня отмены и ниже тейка 1, живой режим не RISK-OFF (иначе «⏸ почти»)
   смотрю XYZ зона 95-98 слом 90      то же с зоной вручную: «👀 в зоне», «▶ сигнал входа» (отскок), «✗ ниже слома»
   взял XYZ 105C 16.01 x2 @3.20 стоп 97 тейк 104,108 перенос нет
   взял XYZ x100 @100.5 стоп 97 тейк 104  позиция: «⚠ у стопа», «🛑 стоп», «🎯 тейк N», «⏰ 15:30 перенос»
@@ -341,12 +343,51 @@ def regime_line(st=None):
         return "режим пульта неизвестен"
 
 
+def vwap(st, t, q, et):
+    """VWAP сессии по приросту дневного объёма TV (раз в 10 с) → (vwap или None, с какого времени считаем)."""
+    if not ("09:30" <= et.strftime("%H:%M") < "16:00") or q.get("volume") is None:
+        v = st["vwap"].get(t)
+        return (v["pv"] / v["v"], v["from"]) if v and v["v"] else (None, None)
+    v = st["vwap"].setdefault(t, {"pv": 0.0, "v": 0.0, "last": None, "from": et.strftime("%H:%M")})
+    if v["last"] is not None and q["volume"] > v["last"]:
+        dv = q["volume"] - v["last"]
+        v["pv"] += q["price"] * dv
+        v["v"] += dv
+    v["last"] = q["volume"]
+    return (v["pv"] / v["v"], v["from"]) if v["v"] else (None, v["from"])
+
+
+def bottom(c, s, st, et, fire):
+    """Сигнал дна для карточки метода дня (все условия сразу; режим RISK-OFF — «почти»)."""
+    t = c["ticker"]
+    vw, since = vwap(st, t, st["_q"][t], et)
+    if vw is None:
+        return
+    if s < vw:
+        st["below"][t] = True
+    touched = st["low"].get(t) is not None
+    if not (touched and st["below"].get(t) and s > vw and et.strftime("%H:%M") >= "10:00"
+            and s > max(c.get("cancel") or 0, c["break"]) and s < c["tps"][0]):
+        return
+    reg = st.get("live", {}).get("regime")
+    vws = f"VWAP {vw:.2f}" + (f" (с {since})" if since > "09:45" else "")
+    plan = f"тейк {c['tps'][0]:g} / {c['tps'][1]:g} · стоп {c['break']:g}"
+    if reg and reg != "RISK-OFF":
+        fire(f"{t}:bottom", f"▶ {t}: дно — вход · {s:g} вернулась над {vws}, лой дня {st['low'][t]:g} в зоне "
+                            f"{c['lo']:g}–{c['hi']:g} · Финусловия live {reg}\n{plan}\nМетод на проверке. Решение за тобой.")
+    else:
+        fire(f"{t}:almost", f"⏸ {t}: почти дно · {s:g} над {vws} после зоны, но Финусловия live {reg or '—'} — "
+                            f"жду смены режима\n{plan}")
+
+
 def evaluate(w, quotes, st, now):
     """Сигналы на сейчас: [(ключ, текст)]. st — {day, fired, low} — меняется на месте."""
     et = now.astimezone(ET)
     day = et.date().isoformat()
     if st.get("day") != day:
-        st.update(day=day, fired=[], low={})
+        st.update(day=day, fired=[], low={}, vwap={}, below={})
+    st.setdefault("vwap", {}), st.setdefault("below", {})
+    st["_q"] = quotes
     out = []
 
     try:
@@ -374,8 +415,12 @@ def evaluate(w, quotes, st, now):
             continue
         if s <= c["hi"]:
             st["low"][t] = min(st["low"].get(t, s), s)
-            fire(f"{t}:zone", f"👀 {t} {s:g} в зоне входа {c['lo']:g}–{c['hi']:g} · {regime_line(st)}\nЖду отскока от лоя "
-                              f"(+{BOUNCE:.1%}) — тогда сигнал.")
+            fire(f"{t}:zone", f"👀 {t} {s:g} в зоне входа {c['lo']:g}–{c['hi']:g} · {regime_line(st)}\n"
+                              + ("Жду возврата над VWAP после 10:00 при режиме не RISK-OFF — тогда «дно»."
+                                 if c.get("method") == "day" else f"Жду отскока от лоя (+{BOUNCE:.1%}) — тогда сигнал."))
+        if c.get("method") == "day":
+            bottom(c, s, st, et, fire)
+            continue
         lo = st["low"].get(t)
         if lo and s >= lo * (1 + BOUNCE) and s <= c["hi"] * (1 + 2 * BOUNCE):
             fire(f"{t}:entry", f"▶ {t}: сигнал входа · {s:g}, отскок от лоя {lo:g} (+{s / lo - 1:.1%}) в зоне "
@@ -398,6 +443,7 @@ def evaluate(w, quotes, st, now):
                                    + (f"\nСтоп в безубыток ({p['spot']:g})? Это решение — командой взял с новым стопом." if i == 1 else ""))
         if p.get("no_carry") and et.strftime("%H:%M") >= "15:30" and et.strftime("%H:%M") < "16:00":
             fire(f"{t}:carry", f"⏰ {head}: 15:30 — решение по переносу (ты не переносишь) · {s:g}{pl()}")
+    st.pop("_q", None)
     return out
 
 
