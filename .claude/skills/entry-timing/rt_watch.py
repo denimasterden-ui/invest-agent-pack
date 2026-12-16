@@ -9,7 +9,9 @@
                                      выше уровня отмены и ниже тейка 1, живой режим не RISK-OFF (иначе «⏸ почти»)
   смотрю XYZ зона 95-98 слом 90      то же с зоной вручную: «👀 в зоне», «▶ сигнал входа» (отскок), «✗ ниже слома»
   взял XYZ 105C 16.01 x2 @3.20 стоп 97 тейк 104,108 перенос нет
-  взял XYZ x100 @100.5 стоп 97 тейк 104  позиция: «⚠ у стопа», «🛑 стоп», «🎯 тейк N», «⏰ 15:30 перенос»
+  взял XYZ x100 @100.5 стоп 97 тейк 104  позиция: «⚠ у стопа», «🛑 стоп», «🎯 тейк N», «⏰ 15:30 перенос»;
+                                     по ожидаемому ходу дня: «🎯 у ожидаемого хая», «⚠ хай вероятен» (в плюсе, была
+                                     над VWAP и ушла под него, плюс ход дня выбран или Финусловия live RISK-OFF)
   закрыл XYZ @2.70                        снять позицию (цена выхода — в журнал сделок)
   снять XYZ                                 снять присмотр
   охрана                                    что сейчас на охране
@@ -125,6 +127,10 @@ def handle(text, now=None, quotes=None, watch_path=None):
                "no_carry": "перенос нет" in (m["rest"] or "").lower(), "set": now.isoformat(timespec="minutes")}
         if kind != "stock":
             pos.update(strike=float(m["k"]), expiry=expiry(m["exp"], now.astimezone(ET).date()))
+        card = next((c for c in w["candidates"] if c["ticker"] == t and c.get("method") == "day"
+                     and c.get("card_day") == now.astimezone(ET).date().isoformat()), None)
+        if card:
+            pos["ref"] = {"pc": card["pc"], "move": card["move"], "day": card["card_day"]}
         w["positions"] = [p for p in w["positions"] if p["ticker"] != t] + [pos]
         w["candidates"] = [c for c in w["candidates"] if c["ticker"] != t]
         save(watch_path, w)
@@ -238,9 +244,26 @@ def recompute_cards(now=None, watch_path=None):
         if new:
             w["candidates"][i] = new
             out.append("🔁 " + msg)
+    for p in w.get("positions", []):
+        if (p.get("ref") or {}).get("day") == today:
+            continue
+        try:
+            p["ref"] = day_ref(p["ticker"], et)
+        except Exception:
+            continue
+        r, sign = p["ref"], (-1 if p["kind"] == "put" else 1)
+        out.append(f"🛡 {p['ticker']}: ожидаемый {'хай' if sign > 0 else 'лой'} дня ≈{r['pc'] + sign * r['move']:.2f} "
+                   f"(закрытие {r['pc']:.2f} ± {r['move']:.2f}) — скажу у него и при признаках разворота")
     if out:
         save(watch_path, w)
     return out
+
+
+def day_ref(t, et):
+    """Ожидаемый ход дня для позиции: {pc, move, day} — по ATM-стрэддлу, без опционов — по HV20."""
+    import day_profile as dp
+    pc, move, iv, hv20, bars = dp.inputs(t, et)
+    return {"pc": pc, "move": round(move or pc * hv20 / 252 ** 0.5, 2), "day": et.date().isoformat()}
 
 
 def lamp_rule(row):
@@ -380,13 +403,47 @@ def bottom(c, s, st, et, fire):
                             f"жду смены режима\n{plan}")
 
 
+def top(p, s, sign, head, pl, st, et, fire):
+    """Сигналы хая (для пута — лоя) по позиции: у ожидаемого экстремума дня; «хай вероятен» — в плюсе, была над
+    VWAP и ушла под него, плюс ход дня выбран (used ≥ 1) или Финусловия live против позиции."""
+    t = p["ticker"]
+    if not ("09:30" <= et.strftime("%H:%M") < "16:00"):
+        return
+    r = p.get("ref") if (p.get("ref") or {}).get("day") == et.date().isoformat() else None
+    lo, hi = st["rng"].get(t, [s, s])
+    st["rng"][t] = [min(lo, s), max(hi, s)]
+    word = "хай" if sign > 0 else "лой"
+    profit = sign * (s - p["spot"]) > 0
+    if r and profit and sign * (s - (r["pc"] + sign * r["move"])) >= -NEAR * s:
+        fire(f"{t}:dayhigh", f"🎯 {head}: у ожидаемого {word}я дня {r['pc'] + sign * r['move']:.2f} · {s:g}{pl()}\n"
+                             f"Ход дня выбран — фиксировать часть? Решение за тобой.")
+    vw, since = vwap(st, t, st["_q"][t], et)
+    if vw is None:
+        return
+    if sign * (s - vw) > 0:
+        st["above"][t] = True
+    if not (profit and st["above"].get(t) and sign * (s - vw) < 0):
+        return
+    why = []
+    used = (st["rng"][t][1] - st["rng"][t][0]) / r["move"] if r and r["move"] else None
+    if used is not None and used >= 1:
+        why.append(f"ход дня выбран ({used:.1f}×)")
+    reg = st.get("live", {}).get("regime")
+    if reg == ("RISK-OFF" if sign > 0 else "RISK-ON"):
+        why.append(f"Финусловия live {reg}")
+    if why:
+        fire(f"{t}:top", f"⚠ {head}: {word} вероятен · {s:g} ушла {'под' if sign > 0 else 'над'} VWAP {vw:.2f} · "
+                         f"{', '.join(why)}{pl()}\nФиксировать? Метод на проверке. Решение за тобой.")
+
+
 def evaluate(w, quotes, st, now):
     """Сигналы на сейчас: [(ключ, текст)]. st — {day, fired, low} — меняется на месте."""
     et = now.astimezone(ET)
     day = et.date().isoformat()
     if st.get("day") != day:
-        st.update(day=day, fired=[], low={}, vwap={}, below={})
-    st.setdefault("vwap", {}), st.setdefault("below", {})
+        st.update(day=day, fired=[], low={}, vwap={}, below={}, rng={}, above={})
+    for k in ("vwap", "below", "rng", "above"):
+        st.setdefault(k, {})
     st["_q"] = quotes
     out = []
 
@@ -441,6 +498,7 @@ def evaluate(w, quotes, st, now):
             if sign * (s - tp) >= 0:
                 fire(f"{t}:tp{i}", f"🎯 {head}: тейк {i} {tp:g} · {s:g}{pl()}"
                                    + (f"\nСтоп в безубыток ({p['spot']:g})? Это решение — командой взял с новым стопом." if i == 1 else ""))
+        top(p, s, sign, head, pl, st, et, fire)
         if p.get("no_carry") and et.strftime("%H:%M") >= "15:30" and et.strftime("%H:%M") < "16:00":
             fire(f"{t}:carry", f"⏰ {head}: 15:30 — решение по переносу (ты не переносишь) · {s:g}{pl()}")
     st.pop("_q", None)

@@ -226,5 +226,51 @@ class Bottom(unittest.TestCase):
             self.assertEqual(self.tick(st, hhmm, px, vol, "НЕЙТРАЛЬ"), [])                 # зону не прошла
 
 
+class Top(unittest.TestCase):
+    """Позиция XYZ лонг от 100, ожидаемый ход дня 100 ± 4 (хай ≈104). Время — ET 2026-01-05."""
+    def pos(self, **kw):
+        return {"ticker": "XYZ", "kind": "stock", "qty": 100, "price": 100.0, "spot": 100.0, "stop": 96.0, "tps": [],
+                "ref": {"pc": 100.0, "move": 4.0, "day": "2026-01-05"},
+                "set": "2026-01-05T14:35+00:00", **kw}
+
+    def tick(self, st, p, hhmm, px, vol, regime=None):
+        h, m = map(int, hhmm.split(":"))
+        now = datetime(2026, 1, 5, h + 5, m, tzinfo=timezone.utc)
+        st.setdefault("live", {})["regime"] = regime
+        return [k for k, _ in rw.evaluate({"positions": [p]}, {"XYZ": {"price": px, "t": now.timestamp(), "volume": vol}},
+                                          st, now)]
+
+    def test_near_expected_high_then_top_on_vwap_loss_with_used_move(self):
+        st, p, got = {}, self.pos(), []
+        for hhmm, px, vol in [("09:31", 98.5, 1000), ("09:45", 101.0, 3000), ("10:30", 103.7, 6000), ("11:30", 101.4, 9000)]:
+            got += self.tick(st, p, hhmm, px, vol, "НЕЙТРАЛЬ")
+        self.assertEqual(got, ["XYZ:dayhigh", "XYZ:top"])          # used = (103.7−98.5)/4 = 1.3; VWAP ≈101.9
+
+    def test_no_top_without_reason_or_in_loss(self):
+        st, p, got = {}, self.pos(), []
+        for hhmm, px, vol in [("09:31", 100.5, 1000), ("09:45", 101.0, 3000), ("10:00", 102.0, 4000), ("10:30", 100.8, 6000)]:
+            got += self.tick(st, p, hhmm, px, vol, "НЕЙТРАЛЬ")
+        self.assertEqual(got, [])                                    # под VWAP, но ход не выбран и режим не против
+        self.assertEqual(self.tick(st, p, "10:40", 100.7, 6500, "RISK-OFF"), ["XYZ:top"])
+        st, got = {}, []
+        for hhmm, px, vol in [("09:31", 99.0, 1000), ("09:45", 99.8, 3000), ("10:30", 99.2, 6000)]:
+            got += self.tick(st, p, hhmm, px, vol, "RISK-OFF")
+        self.assertEqual(got, [])                                    # в минусе — это работа стопа
+
+    def test_put_mirrors_to_low(self):
+        st, got = {}, []
+        p = self.pos(kind="put", strike=100.0, expiry="2026-01-16", price=2.0, stop=104.0)
+        for hhmm, px, vol in [("09:31", 101.5, 1000), ("09:45", 99.0, 3000), ("10:30", 96.2, 6000), ("11:30", 98.6, 9000)]:
+            got += self.tick(st, p, hhmm, px, vol, "НЕЙТРАЛЬ")
+        self.assertEqual(got, ["XYZ:dayhigh", "XYZ:top"])
+
+    def test_take_copies_todays_card_ref(self):
+        w = Path(tempfile.mkdtemp()) / "w.json"
+        w.write_text(json.dumps({"positions": [], "candidates": [{"ticker": "XYZ", "method": "day", "pc": 100.0, "move": 4.0,
+                                                                   "card_day": "2026-01-05", "lo": 96, "hi": 98}]}))
+        rw.handle("взял XYZ x100 @97.5 стоп 95", NOW, {"XYZ": {"price": 97.5}}, w)
+        self.assertEqual(json.loads(w.read_text())["positions"][0]["ref"], {"pc": 100.0, "move": 4.0, "day": "2026-01-05"})
+
+
 if __name__ == "__main__":
     unittest.main()
