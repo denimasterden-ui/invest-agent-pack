@@ -31,8 +31,8 @@ class Commands(unittest.TestCase):
     def test_take_rejects_stop_on_wrong_side_and_unknown_ticker(self):
         self.assertTrue(self.h("взял XYZ x10 @100 стоп 101")[0].startswith("✗"))
         self.assertTrue(self.h("взял XYZ 95P 16.01 x1 @2 стоп 98")[0].startswith("✗"))     # пут: стоп выше цены
-        self.assertTrue(self.h("взял ABC x10 @5 стоп 4")[0].startswith("✗ ABC: нет котировки"))
-        self.assertFalse(self.w.exists())
+        self.assertTrue(self.h("взял ABC x10 @5 стоп 4")[0].startswith("✗ ABC: котировки TV ещё нет"))
+        self.assertEqual(json.loads(self.w.read_text())["positions"], [])          # позиции нет, только подписка
 
     def test_see_close_drop_and_free_text(self):
         self.assertIn("👀 Присмотр XYZ: зона 95–98, слом 90", self.h("смотрю XYZ зона 95-98 слом 90")[0])
@@ -320,6 +320,18 @@ class Journal(unittest.TestCase):
                           {"XYZ": {"price": 50.0}}, {"live": {"regime": "RISK-ON"}}, NOW)
         e = json.loads(j.read_text())
         self.assertEqual((e["kind"], e["price"], e["side"], e["live"], e["text"]), ("top", 50.0, -1, "RISK-ON", "⚠ XYZ: хай вероятен"))
+
+
+class Pending(unittest.TestCase):
+    def test_take_without_quote_subscribes_then_works(self):
+        w = Path(tempfile.mkdtemp()) / "w.json"
+        r, trade = rw.handle("взял ABC x10 @50 стоп 48", NOW, {}, w)
+        self.assertIn("подписал сборщик", r)
+        self.assertIsNone(trade)
+        self.assertEqual(json.loads(w.read_text())["pending"], ["ABC"])
+        r, trade = rw.handle("взял ABC x10 @50 стоп 48", NOW, {"ABC": {"price": 50.2}}, w)
+        self.assertTrue(r.startswith("🛡 На охране ABC"))
+        self.assertEqual(json.loads(w.read_text())["pending"], [])
 
 
 if __name__ == "__main__":

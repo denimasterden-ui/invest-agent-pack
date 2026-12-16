@@ -3,6 +3,7 @@ import json
 import shutil
 import tempfile
 import unittest
+import unittest.mock
 from datetime import date, datetime
 from pathlib import Path
 
@@ -47,7 +48,12 @@ class TestHQ(unittest.TestCase):
         self.assertTrue(any(c.startswith("ВХОД AVGO") and "акции или спред" in c for c in r["commands"]))
 
     def test_intraday_is_only_preliminary(self):
-        r = go(m=market(AVGO=px(350.8, 340)), closed=False)   # вчера 340, сейчас 350.8 внутри дня
+        class Day(datetime):                                   # «сегодня» = 14.12, а не дата запуска тестов
+            @classmethod
+            def now(cls, tz=None):
+                return NOW
+        with unittest.mock.patch.object(hq, "datetime", Day):
+            r = go(m=market(AVGO=px(350.8, 340)), closed=False)   # вчера 340, сейчас 350.8 внутри дня
         self.assertFalse(any(c.startswith("ВХОД") for c in r["commands"]))
         self.assertTrue(any("AVGO" in p for p in r["prelim"]))
 
@@ -130,6 +136,12 @@ class TestDrafts(unittest.TestCase):
         self.dir = Path(tempfile.mkdtemp())
         for f in ("ai_revenue.json", "capex_signals.json"):
             shutil.copy(hq.HERE / f, self.dir / f)
+        # карточки ORCL — в состоянии «до события» (живые файлы уже несут вердикт FQ2)
+        for f, key, field, name in (("ai_revenue.json", "items", "name", "ORCL · RPO вне OpenAI"),
+                                    ("capex_signals.json", "companies", "ticker", "ORCL")):
+            d = json.loads((self.dir / f).read_text())
+            next(c for c in d[key] if c[field] == name)["status"] = "wait"
+            (self.dir / f).write_text(json.dumps(d, ensure_ascii=False))
 
     def tearDown(self):
         shutil.rmtree(self.dir)

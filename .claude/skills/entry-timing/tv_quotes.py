@@ -54,7 +54,7 @@ def tickers():
         names += [l["ticker"] for l in json.loads(BOARD_JSON.read_text()).get("levels", [])]
     if RT.exists():
         w = json.loads(RT.read_text())
-        names += [x["ticker"] for x in w.get("candidates", []) + w.get("positions", [])]
+        names += [x["ticker"] for x in w.get("candidates", []) + w.get("positions", [])] + w.get("pending", [])
     return {t: s for t in dict.fromkeys(names) if (s := tv_symbol(t))}
 
 

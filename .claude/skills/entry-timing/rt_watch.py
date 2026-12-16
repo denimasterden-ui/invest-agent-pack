@@ -132,8 +132,12 @@ def handle(text, now=None, quotes=None, watch_path=None):
         px, stop = float(m["px"]), float(m["stop"])
         tps = [float(x) for x in re.split(r"\s*[,/]\s*", m["tp"])] if m["tp"] else []
         s = spot(t)
-        if s is None:
-            return f"✗ {t}: нет котировки — не ставлю на охрану (тикер?)", None
+        if s is None:                         # бумаги нет в сборщике TV — подписать и попросить повторить
+            if t not in w.setdefault("pending", []):
+                w["pending"].append(t)
+                save(watch_path, w)
+            return (f"✗ {t}: котировки TV ещё нет — подписал сборщик, повтори команду через полминуты. "
+                    f"Не появится — проверь тикер."), None
         sign = -1 if kind == "put" else 1
         if sign * (s - stop) <= 0 or any(sign * (x - s) <= 0 for x in tps):
             side = "ниже цены, тейки выше" if sign > 0 else "выше цены, тейки ниже"
@@ -147,6 +151,7 @@ def handle(text, now=None, quotes=None, watch_path=None):
         if card:
             pos["ref"] = {"pc": card["pc"], "move": card["move"], "day": card["card_day"]}
         w["positions"] = [p for p in w["positions"] if p["ticker"] != t] + [pos]
+        w["pending"] = [x for x in w.get("pending", []) if x != t]
         w["candidates"] = [c for c in w["candidates"] if c["ticker"] != t]
         save(watch_path, w)
         trade = {"id": f"{now.astimezone(ET):%Y-%m-%d}-{t}-{label(pos).replace(' ', '')}", "ticker": t, "kind": kind,

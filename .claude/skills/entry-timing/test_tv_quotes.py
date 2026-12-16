@@ -35,9 +35,10 @@ class Quotes(unittest.TestCase):
         d = Path(tempfile.mkdtemp())
         (d / "watchlist.json").write_text(json.dumps({"groups": {"a": ["AVGO", "0700.HK"]}}))
         (d / "board.json").write_text(json.dumps({"levels": [{"ticker": "MU"}, {"ticker": "AVGO"}]}))
-        (d / "rt.json").write_text(json.dumps({"candidates": [{"ticker": "XYZ"}], "positions": [{"ticker": "QQQ"}]}))
+        (d / "rt.json").write_text(json.dumps({"candidates": [{"ticker": "XYZ"}], "positions": [{"ticker": "QQQ"}], "pending": ["ABC"]}))
         with unittest.mock.patch.multiple(tq, WATCHLIST=d / "watchlist.json", BOARD_JSON=d / "board.json", RT=d / "rt.json"):
             t = tq.tickers()
+        self.assertEqual(t["ABC"], "ABC")
         self.assertEqual((t["DX-Y.NYB"], t["AVGO"], t["MU"], "0700.HK" in t, t["XYZ"], t["QQQ"]),
                          ("TVC:DXY", "AVGO", "MU", False, "XYZ", "QQQ"))
 
