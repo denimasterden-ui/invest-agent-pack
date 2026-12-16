@@ -9,7 +9,9 @@
   python tv_quotes.py show [T..] # последние цены и их возраст
 
 Тикеры — по-yfinance (как во всём паке): табло и макро intraday-flow, список наблюдения, бумаги сторожа.
-Файлы: quotes.json — последняя цена по тикеру; quotes/YYYY-MM-DD.jsonl — снимок всех цен раз в минуту (10 дней).
+Файлы: quotes.json — последняя цена по тикеру; quotes/YYYY-MM-DD.jsonl — снимок всех цен раз в минуту (10 дней):
+q — цена, m — [макс, мин] за минуту по тикам, hl — [хай, лой] дня от TV. Бумаги на охране (rt_watch.json)
+подписываются сразу после команды боту.
 """
 import asyncio
 import json
@@ -27,12 +29,13 @@ QUOTES = HERE / "quotes.json"
 MINUTES = HERE / "quotes"
 WATCHLIST = HERE / "watchlist.json"
 BOARD_JSON = HERE / "board.json"
+RT = HERE / "rt_watch.json"             # присмотр и позиции охраны
 URL = "wss://data.tradingview.com/socket.io/websocket"
 BOARD = ["SPY", "QQQ", "IWM", "RSP", "QQQE", "SMH", "XLK", "XLF", "XLE", "XLV"]
 MACRO = ["DX-Y.NYB", "^TNX", "^VIX", "HYG", "^GSPC", "^NDX", "BIZD", "GLD"]   # лампы Финусловий (живой режим)
 TV = {"DX-Y.NYB": "TVC:DXY", "^TNX": "TVC:US10Y", "^VIX": "TVC:VIX", "^GSPC": "TVC:SPX", "^NDX": "TVC:NDX", "BTC-USD": "BITSTAMP:BTCUSD",
       "ETH-USD": "BITSTAMP:ETHUSD"}
-FIELDS = ["lp", "lp_time", "update_mode", "chp", "volume"]
+FIELDS = ["lp", "lp_time", "update_mode", "chp", "volume", "high_price", "low_price"]
 KEEP_DAYS = 10
 
 
@@ -49,6 +52,9 @@ def tickers():
         names += [t for g in json.loads(WATCHLIST.read_text())["groups"].values() for t in g]
     if BOARD_JSON.exists():
         names += [l["ticker"] for l in json.loads(BOARD_JSON.read_text()).get("levels", [])]
+    if RT.exists():
+        w = json.loads(RT.read_text())
+        names += [x["ticker"] for x in w.get("candidates", []) + w.get("positions", [])]
     return {t: s for t in dict.fromkeys(names) if (s := tv_symbol(t))}
 
 
@@ -79,9 +85,12 @@ def apply(state, msg, back, now):
         q["error"] = d.get("s")
         return
     v = d.get("v", {})
-    for k, f in (("lp", "price"), ("lp_time", "t"), ("update_mode", "mode"), ("chp", "chg_pct"), ("volume", "volume")):
+    for k, f in (("lp", "price"), ("lp_time", "t"), ("update_mode", "mode"), ("chp", "chg_pct"), ("volume", "volume"),
+                 ("high_price", "high"), ("low_price", "low")):
         if k in v:
             q[f] = v[k]
+    if "lp" in v:
+        q["mh"], q["ml"] = max(q.get("mh", v["lp"]), v["lp"]), min(q.get("ml", v["lp"]), v["lp"])
     q["recv"] = now
 
 
@@ -96,7 +105,9 @@ def minute_snapshot(state, now):
     day = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
     with (MINUTES / f"{day}.jsonl").open("a") as f:
         f.write(json.dumps({"ts": datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="seconds"),
-                            "q": {t: q["price"] for t, q in state.items() if "price" in q}}) + "\n")
+                            "q": {t: q["price"] for t, q in state.items() if "price" in q},
+                            "m": {t: [q.pop("mh"), q.pop("ml")] for t, q in state.items() if "mh" in q},
+                            "hl": {t: [q["high"], q["low"]] for t, q in state.items() if "high" in q and "low" in q}}) + "\n")
     for old in sorted(MINUTES.glob("*.jsonl"))[:-KEEP_DAYS]:
         old.unlink()
 
@@ -109,10 +120,12 @@ async def session(state):
         await ws.send(frame("set_auth_token", ["unauthorized_user_token"]))
         await ws.send(frame("quote_create_session", [qs]))
         await ws.send(frame("quote_set_fields", [qs, *FIELDS]))
-        subs, refreshed, written, minute = {}, 0, 0, None
+        subs, refreshed, written, minute, rt_seen = {}, 0, 0, None, None
         while True:
             now = time.time()
-            if now - refreshed > 600:                      # список наблюдения мог измениться
+            rt = RT.stat().st_mtime if RT.exists() else None
+            if now - refreshed > 600 or rt != rt_seen:    # список наблюдения мог измениться; охрана — сразу
+                rt_seen = rt
                 want = tickers()
                 new = [s for t, s in want.items() if t not in subs]
                 if new:

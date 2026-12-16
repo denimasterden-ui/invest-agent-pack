@@ -217,6 +217,17 @@ class Bottom(unittest.TestCase):
         self.assertEqual(got, ["XYZ:zone", "XYZ:almost"])
         self.assertEqual(self.tick(st, "10:30", 99.5, 9800, "НЕЙТРАЛЬ"), ["XYZ:bottom"])
 
+    def test_window_after_live_flip_when_above_vwap_not_at_bottom(self):
+        st = {}
+        self.assertEqual(self.tick(st, "09:31", 99.5, 1000, "RISK-OFF"), [])
+        self.assertEqual(self.tick(st, "09:50", 99.8, 3000), [])
+        st["window"] = datetime(2026, 1, 5, 15, 0, tzinfo=timezone.utc).timestamp()     # live вышел из RISK-OFF в 10:00
+        st["live"]["regime"] = "НЕЙТРАЛЬ"
+        self.assertEqual(self.tick(st, "10:05", 100.2, 5000), ["XYZ:window"])
+        st2 = {"window": st["window"]}
+        self.tick(st2, "09:31", 99.5, 1000, "НЕЙТРАЛЬ")
+        self.assertEqual(self.tick(st2, "10:30", 100.2, 5000), [])                       # окно 15 мин прошло
+
     def test_no_bottom_before_10_or_above_tp1_or_without_zone(self):
         st = {}
         for hhmm, px, vol in [("09:31", 97.0, 1000), ("09:40", 96.5, 3000), ("09:50", 99.0, 6000)]:
@@ -286,11 +297,21 @@ class Journal(unittest.TestCase):
         rw.jlog({"type": "official", "regime": "НЕЙТРАЛЬ", "was": "RISK-OFF"}, at(10, 30), j)
         bars = [(at(9, 30), 100.5, 97.0, 97.5), (at(10, 5), 99.5, 98.8, 99.0), (at(12, 0), 103.0, 101.5, 102.0),
                 (at(15, 55), 101.0, 100.0, 100.0)]
-        txt = rw.report(7, at(16, 30), j, lambda t, d: bars)
+        txt = rw.report(7, at(16, 30), j, lambda t, d: {"bars": bars, "hi": 103.0, "lo": 97.0, "src": "TV"})
         self.assertIn("Карточек 1: день уложился в ожидаемый ход 1/1 · лой дошёл до зоны 1/1 · ниже стопа 0/1", txt)
         self.assertIn("XYZ bottom 99 → +1.0% · +4.0% · -0.2%", txt)            # к закрытию 100, хай после 103
         self.assertIn("XYZ top 102 → +2.0%", txt)                              # после «хай вероятен» упала до 100
         self.assertIn("live → НЕЙТРАЛЬ · светофор через 30 мин", txt)
+        self.assertIn("Данные: TV", txt)
+
+    def test_tv_minutes_preferred(self):
+        d = Path(tempfile.mkdtemp())
+        rows = [{"ts": f"2026-01-05T{14 + (30 + i) // 60:02d}:{(30 + i) % 60:02d}:00+00:00", "q": {"XYZ": 100 + i / 1000},
+                 "m": {"XYZ": [100.5 + i / 1000, 99.5]}, "hl": {"XYZ": [101.0, 99.0]}} for i in range(1, 391)]
+        (d / "2026-01-05.jsonl").write_text("\n".join(json.dumps(r) for r in rows))
+        with unittest.mock.patch.object(rw, "MINUTES", d):
+            b = rw.fetch_bars("XYZ", "2026-01-05")
+        self.assertEqual((b["src"], b["hi"], b["lo"], len(b["bars"])), ("TV", 101.0, 99.0, 390))
 
     def test_signal_logged_from_run_hook(self):
         j = Path(tempfile.mkdtemp()) / "j.jsonl"

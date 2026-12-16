@@ -26,7 +26,8 @@ class Quotes(unittest.TestCase):
         st, back = {}, {"TVC:DXY": "DX-Y.NYB"}
         tq.apply(st, {"p": ["qs", {"n": "TVC:DXY", "s": "ok", "v": {"lp": 106.0, "lp_time": 100, "update_mode": "streaming", "chp": 0.1}}]}, back, 101)
         tq.apply(st, {"p": ["qs", {"n": "TVC:DXY", "s": "ok", "v": {"lp": 106.1, "lp_time": 105}}]}, back, 106)
-        self.assertEqual(st["DX-Y.NYB"], {"tv": "TVC:DXY", "price": 106.1, "t": 105, "mode": "streaming", "chg_pct": 0.1, "recv": 106})
+        self.assertEqual(st["DX-Y.NYB"], {"tv": "TVC:DXY", "price": 106.1, "t": 105, "mode": "streaming", "chg_pct": 0.1, "recv": 106,
+                                          "mh": 106.1, "ml": 106.0})
         tq.apply(st, {"p": ["qs", {"n": "BAD", "s": "error", "v": {}}]}, {"BAD": "BAD"}, 107)
         self.assertEqual(st["BAD"]["error"], "error")
 
@@ -34,9 +35,21 @@ class Quotes(unittest.TestCase):
         d = Path(tempfile.mkdtemp())
         (d / "watchlist.json").write_text(json.dumps({"groups": {"a": ["AVGO", "0700.HK"]}}))
         (d / "board.json").write_text(json.dumps({"levels": [{"ticker": "MU"}, {"ticker": "AVGO"}]}))
-        with unittest.mock.patch.multiple(tq, WATCHLIST=d / "watchlist.json", BOARD_JSON=d / "board.json"):
+        (d / "rt.json").write_text(json.dumps({"candidates": [{"ticker": "XYZ"}], "positions": [{"ticker": "QQQ"}]}))
+        with unittest.mock.patch.multiple(tq, WATCHLIST=d / "watchlist.json", BOARD_JSON=d / "board.json", RT=d / "rt.json"):
             t = tq.tickers()
-        self.assertEqual((t["DX-Y.NYB"], t["AVGO"], t["MU"], "0700.HK" in t), ("TVC:DXY", "AVGO", "MU", False))
+        self.assertEqual((t["DX-Y.NYB"], t["AVGO"], t["MU"], "0700.HK" in t, t["XYZ"], t["QQQ"]),
+                         ("TVC:DXY", "AVGO", "MU", False, "XYZ", "QQQ"))
+
+    def test_minute_snapshot_writes_minute_range_and_day_hl_then_resets(self):
+        d = Path(tempfile.mkdtemp())
+        st, back = {}, {"XYZ": "XYZ"}
+        for lp, t in ((100.0, 1), (101.5, 2), (99.5, 3)):
+            tq.apply(st, {"p": ["qs", {"n": "XYZ", "s": "ok", "v": {"lp": lp, "high_price": 102.0, "low_price": 98.0}}]}, back, t)
+        with unittest.mock.patch.object(tq, "MINUTES", d):
+            tq.minute_snapshot(st, 1767625200)
+        row = json.loads(next(d.glob("*.jsonl")).read_text())
+        self.assertEqual((row["q"]["XYZ"], row["m"]["XYZ"], row["hl"]["XYZ"], "mh" in st["XYZ"]), (99.5, [101.5, 99.5], [102.0, 98.0], False))
 
 
 if __name__ == "__main__":

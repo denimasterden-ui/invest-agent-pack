@@ -6,7 +6,8 @@
   смотрю XYZ                         присмотр по методу дня: карточка (зона у ожидаемого лоя, тейк к закрытию и
                                      хаю, стоп, слом тезиса из сторожа), пересчёт на открытии в 09:35;
                                      «▶ дно» — зона пройдена, цена была под VWAP и вернулась над ним после 10:00,
-                                     выше уровня отмены и ниже тейка 1, живой режим не RISK-OFF (иначе «⏸ почти»)
+                                     выше уровня отмены и ниже тейка 1, живой режим не RISK-OFF (иначе «⏸ почти»);
+                                     «🪟 окно режима» — live-режим ушёл из RISK-OFF, бумага над VWAP, но не у дна
   смотрю XYZ зона 95-98 слом 90      то же с зоной вручную: «👀 в зоне», «▶ сигнал входа» (отскок), «✗ ниже слома»
   взял XYZ 105C 16.01 x2 @3.20 стоп 97 тейк 104,108 перенос нет
   взял XYZ x100 @100.5 стоп 97 тейк 104  позиция: «⚠ у стопа», «🛑 стоп», «🎯 тейк N», «⏰ 15:30 перенос»;
@@ -45,7 +46,8 @@ LEVELS = HERE / "levels.json"           # уровни сторожа: слом 
 MAX_WATCH = 10                          # присмотр — ограниченный перечень
 LIVE = {"S&P 500": "^GSPC", "NDX": "^NDX", "VIX": "^VIX", "HYG · кредит": "HYG", "Доллар DXY": "DX-Y.NYB",
         "10-летние UST": "^TNX", "BIZD · частный кредит": "BIZD", "GLD · делевередж": "GLD"}
-BAND, HOLD = 0.001, 180                 # дребезг ламп: за порог на 0.1% (10y — 0.02 п.п.) и 3 минуты
+BAND, HOLD = 0.001, 180
+WINDOW = 900                            # окно режима: 15 мин после выхода live-режима из RISK-OFF                 # дребезг ламп: за порог на 0.1% (10y — 0.02 п.п.) и 3 минуты
 NEAR = 0.003                            # «у стопа» — ближе 0.3%
 BOUNCE = 0.005                          # сигнал входа — отскок от лоя в зоне на 0.5%
 FRESH = 120                             # цена старше 2 мин — не судим
@@ -403,6 +405,12 @@ def bottom(c, s, st, et, fire):
         return
     if s < vw:
         st["below"][t] = True
+    ok = s > max(c.get("cancel") or 0, c["break"]) and s < c["tps"][0]
+    if (ok and s > vw and et.timestamp() - st.get("window", 0) <= WINDOW and f"{t}:bottom" not in st["fired"]
+            and st.get("low", {}).get(t) is None):
+        fire(f"{t}:window", f"🪟 {t}: окно режима · Финусловия live {st['live']['regime']} · {s:g} над VWAP {vw:.2f}, "
+                            f"до зоны {c['lo']:g}–{c['hi']:g} не дошла\nВход по режиму, не по цене — меньший размер · "
+                            f"тейк {c['tps'][0]:g} / {c['tps'][1]:g} · стоп {c['break']:g}\nМетод на проверке. Решение за тобой.")
     touched = st["low"].get(t) is not None
     if not (touched and st["below"].get(t) and s > vw and et.strftime("%H:%M") >= "10:00"
             and s > max(c.get("cancel") or 0, c["break"]) and s < c["tps"][0]):
@@ -462,12 +470,15 @@ def evaluate(w, quotes, st, now):
     st["_q"] = quotes
     out = []
 
+    was = st.get("live", {}).get("regime")
     try:
         msg = live_regime(load(REGIME, {"rows": []})["rows"], quotes, st, now)
     except (KeyError, ValueError, IndexError):
         msg = None
     if msg and et.weekday() < 5 and "09:25" <= et.strftime("%H:%M") <= "16:05":
         out.append((f"live:{now.timestamp():.0f}", msg))
+        if was == "RISK-OFF" and st["live"]["regime"] != "RISK-OFF":
+            st["window"] = now.timestamp()
 
     def fire(key, text):
         if key not in st["fired"]:
@@ -531,14 +542,32 @@ def log_signal(key, text, w, quotes, st, now):
           "live": st.get("live", {}).get("regime"), "text": text.split("\n")[0]}, now)
 
 
+MINUTES = HERE / "quotes"                # минутные снимки сборщика TV (tv_quotes.py)
+
+
 def fetch_bars(t, day):
-    """5-минутки сессии за день: [(время ET, high, low, close)]."""
+    """Сессия за день: {"bars": [(время, макс, мин, цена)], "hi", "lo", "src"}. Сначала минутки TV (макс/мин по тикам,
+    хай/лой дня от TV), если бумаги в них нет — 5-минутки yfinance."""
+    f = MINUTES / f"{day}.jsonl"
+    rows = [json.loads(x) for x in f.read_text().splitlines() if x.strip()] if f.exists() else []
+    bars, hl = [], None
+    for r in rows:
+        ts = datetime.fromisoformat(r["ts"]).astimezone(ET)
+        if t not in r["q"] or not ("09:31" <= ts.strftime("%H:%M") <= "16:00"):
+            continue
+        mh, ml = r.get("m", {}).get(t, [r["q"][t]] * 2)
+        bars.append((ts, mh, ml, r["q"][t]))
+        hl = r.get("hl", {}).get(t, hl)
+    if len(bars) >= 300:                     # почти вся сессия есть
+        hi, lo = hl if hl else (max(b[1] for b in bars), min(b[2] for b in bars))
+        return {"bars": bars, "hi": hi, "lo": lo, "src": "TV"}
     import yfinance as yf
     d = date.fromisoformat(day)
     m = yf.Ticker(t).history(start=d, end=date.fromordinal(d.toordinal() + 1), interval="5m")
     m.index = m.index.tz_convert(ET)
     m = m[(m.index.strftime("%H:%M") >= "09:30") & (m.index.strftime("%H:%M") < "16:00")]
-    return [(i.to_pydatetime(), float(r.High), float(r.Low), float(r.Close)) for i, r in m.iterrows()]
+    bars = [(i.to_pydatetime(), float(r.High), float(r.Low), float(r.Close)) for i, r in m.iterrows()]
+    return {"bars": bars, "hi": max(b[1] for b in bars), "lo": min(b[2] for b in bars), "src": "yfinance"} if bars else None
 
 
 def report(days=14, now=None, path=None, fetch=fetch_bars):
@@ -564,12 +593,13 @@ def report(days=14, now=None, path=None, fetch=fetch_bars):
             cards[(e["card_day"], e["ticker"])] = e                  # последняя карточка дня (после пересчёта)
     L = [f"📒 Проверка метода дня за {days} дн. (с {since}) · метод на проверке"]
     n = inr = zone = stop = 0
-    errs = []
+    errs, srcs = [], set()
     for (d, t), c in sorted(cards.items()):
         b = get(t, d)
         if not b:
             continue
-        hi, lo = max(x[1] for x in b), min(x[2] for x in b)
+        hi, lo = b["hi"], b["lo"]
+        srcs.add(b["src"])
         n += 1
         inr += lo >= c["pc"] - c["move"] and hi <= c["pc"] + c["move"]
         zone += lo <= c["hi"]
@@ -587,7 +617,8 @@ def report(days=14, now=None, path=None, fetch=fetch_bars):
     for e in sig:
         b = get(e["ticker"], day_of(e))
         ts = datetime.fromisoformat(e["ts"])
-        after = [x for x in (b or []) if x[0] >= ts]
+        after = [x for x in (b or {"bars": []})["bars"] if x[0] >= ts]
+        srcs.add(b["src"]) if b else None
         if not after:
             continue
         side, px = e.get("side", 1), e["price"]
@@ -607,6 +638,8 @@ def report(days=14, now=None, path=None, fetch=fetch_bars):
         nxt = next((o for o in offs if datetime.fromisoformat(o["ts"]) >= ts and o["regime"] == e["regime"]), None)
         lead = f"светофор через {(datetime.fromisoformat(nxt['ts']) - ts).total_seconds() / 60:.0f} мин" if nxt else "светофор не подтвердил"
         L.append(f"  🔄 {ts.astimezone(ET):%d.%m %H:%M} live → {e['regime']} · {lead}")
+    if srcs:
+        L.append("Данные: " + ", ".join(sorted(srcs)))
     return "\n".join(L)
 
 
