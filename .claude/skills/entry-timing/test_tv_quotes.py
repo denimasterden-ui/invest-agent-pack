@@ -77,6 +77,29 @@ class Overlay(unittest.TestCase):
         self.assertEqual((d["^VIX9D"].Close.iloc[-1], list(d["^VIX9D"].columns)), (25.0, ["Close"]))
         self.assertEqual(len(d["OLD"]), 3)
 
+    def test_trailing_empty_today_row_and_int_volume(self):
+        import pandas as pd
+        from datetime import datetime as dt
+        from zoneinfo import ZoneInfo
+        et = ZoneInfo("America/New_York")
+        idx = pd.DatetimeIndex(["2026-12-12", "2026-12-15", "2026-12-16"])       # 15.12 пустая, 16.12 — пустая «сегодня»
+        d = {"ORCL": pd.DataFrame({"High": [99.0, 110.0, float("nan")], "Low": [97.0, 99.0, float("nan")],
+                                    "Close": [98.6, float("nan"), float("nan")], "Volume": [1, 2, 0]}, index=idx)}
+        t15 = dt(2026, 12, 15, 16, 0, tzinfo=et).timestamp()
+        tq.overlay(d, {"ORCL": {"price": 108.32, "t": t15, "mode": "streaming", "volume": 5.5}}, dt(2026, 12, 16, 2, 0, tzinfo=et))
+        c = d["ORCL"].Close.dropna()
+        self.assertEqual((str(c.index[-1].date()), c.iloc[-1], d["ORCL"].Volume.iloc[1]), ("2026-12-15", 108.32, 5.5))
+
+    def test_naive_index_from_yf_download(self):
+        import pandas as pd
+        from datetime import datetime as dt
+        from zoneinfo import ZoneInfo
+        idx = pd.date_range(end="2026-12-14", periods=2, freq="B")             # без пояса, как yf.download
+        d = {"NVDA": pd.DataFrame({"High": [1.0, 1.0], "Low": [1.0, 1.0], "Close": [120.0, 123.62]}, index=idx)}
+        t15 = dt(2026, 12, 15, 16, 0, tzinfo=ZoneInfo("America/New_York")).timestamp()
+        tq.overlay(d, {"NVDA": {"price": 119.22, "t": t15, "mode": "streaming"}}, dt(2026, 12, 16, 2, 0, tzinfo=ZoneInfo("America/New_York")))
+        self.assertEqual((str(d["NVDA"].index[-1].date()), d["NVDA"].Close.iloc[-1], d["NVDA"].index.tz), ("2026-12-15", 119.22, None))
+
 
 if __name__ == "__main__":
     unittest.main()

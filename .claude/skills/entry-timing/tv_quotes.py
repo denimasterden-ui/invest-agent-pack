@@ -72,25 +72,29 @@ def overlay(d, quotes=None, now=None):
         ts = datetime.fromtimestamp(q["t"], ET)
         if (now - ts).days > 4:
             continue
-        day = pd.Timestamp(ts.date(), tz=df.index.tz or ET)
-        px, hi, lo = float(q["price"]), q.get("high"), q.get("low")
-        last_day = df.index[-1].normalize()
-        if day.normalize() > last_day:
-            row = {c: float("nan") for c in df.columns}
-            for c, v in (("Open", px), ("High", hi or px), ("Low", lo or px), ("Close", px), ("Volume", q.get("volume"))):
-                if c in df.columns and v is not None:
-                    row[c] = v
-            d[t] = pd.concat([df, pd.DataFrame([row], index=[day])])
-        elif day.normalize() == last_day:
-            df = df.copy()
-            df.loc[df.index[-1], "Close"] = px
+        day = pd.Timestamp(ts.date(), tz=df.index.tz)           # yf.download — без пояса, history — с поясом
+        px, hi, lo, vol = float(q["price"]), q.get("high"), q.get("low"), q.get("volume")
+        df = df.copy()
+        if "Volume" in df.columns:
+            df["Volume"] = df["Volume"].astype(float)
+        same = df.index.normalize() == day
+        if same.any():                                           # строка дня есть (в т.ч. пустая) — обновить
+            k = df.index[same][-1]
+            df.loc[k, "Close"] = px
             if hi and lo and "High" in df.columns and "Low" in df.columns:
-                df.loc[df.index[-1], ["High", "Low"]] = [max(hi, px), min(lo, px)]
-            if q.get("volume") and "Volume" in df.columns:
-                df.loc[df.index[-1], "Volume"] = q["volume"]
-            d[t] = df
-        else:
-            continue
+                df.loc[k, ["High", "Low"]] = [max(hi, px), min(lo, px)]
+            if vol and "Volume" in df.columns:
+                df.loc[k, "Volume"] = float(vol)
+        else:                                                    # строки дня нет — дописать (по порядку дат)
+            last_ok = df["Close"].dropna().index
+            if len(last_ok) and day <= last_ok[-1].normalize():
+                continue
+            row = {c: float("nan") for c in df.columns}
+            for c, v in (("Open", px), ("High", hi or px), ("Low", lo or px), ("Close", px), ("Volume", vol)):
+                if c in df.columns and v is not None:
+                    row[c] = float(v)
+            df = pd.concat([df, pd.DataFrame([row], index=[day])]).sort_index()
+        d[t] = df
         done.append(t)
     return done
 
