@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import market_regime as mr  # noqa: E402
 
 N = 260
-BASE = {"^GSPC": 7000, "^NDX": 25000, "^VIX": 30, "^VIX9D": 24.2, "^VIX3M": 20, "HYG": 76.4,
+BASE = {"^GSPC": 6800, "^NDX": 24800, "^VIX": 30, "^VIX9D": 24.2, "^VIX3M": 20, "HYG": 76.4,
         "DX-Y.NYB": 104, "^TNX": 4.95, "^SOX": 8500, "SMH": 410, "SPY": 700, "NVDA": 135, "MU": 600,
         "DRAM": 34, "NBIS": 84, "CRWV": 40, "ANT": 87, "BIZD": 12, "GLD": 320, "RSP": 210, "IWD": 250,
         "IWF": 103, "KRE": 69, "ORCL": 190, "APLD": 25, "OWL": 15, "LQD": 108,
@@ -349,7 +349,7 @@ class TestTracksAndChanges(Base):
 
     def test_risk_off_regime(self):
         """≥3 красных в треке → RISK-OFF."""
-        _, out, _ = self.run_regime({"^GSPC": series(7000), "^VIX": series(35), "^VIX9D": series(24.2)})
+        _, out, _ = self.run_regime({"^GSPC": series(6800), "^VIX": series(35), "^VIX9D": series(24.2)})
         self.assertIn(f"{mr.FIN}: RISK-OFF", out)
 
     def test_changed_on_color_flip(self):

@@ -8,6 +8,7 @@ cd /opt/invest-regime || exit 1
 # Отчёт слота и уровни — в ящик «Пульса» (Claude шлёт одним сообщением с новостями; не забрал за 20 мин —
 # досылает news_queue.py flush из crontab). Аварийный алерт ниже — напрямую.
 export TG_OUTBOX=/opt/invest-regime/outbox
+export REGIME_CONFIRM=2   # гистерезис смен ламп (2 прогона подряд), с 16.12
 echo "=== $(date -u '+%F %H:%M UTC')"
 out=$(timeout 300 venv/bin/python market_regime.py --json /opt/invest-regime/regime.json 2>&1); rc=$?
 echo "$out" | grep -v -i crumb
