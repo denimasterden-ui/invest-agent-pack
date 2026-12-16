@@ -1,4 +1,5 @@
 """Тесты обратной связи из Telegram — без сети.  Запуск: "$INVEST_PY" .claude/skills/entry-timing/test_feedback.py -v"""
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -19,6 +20,19 @@ class Feedback(unittest.TestCase):
         self.assertEqual([g["id"] for g in got], [10, 12])
         self.assertEqual(got[1]["reply_to"], "📊 Пульс 10:12 ET · 22:12 +07 …")
         self.assertNotIn("reply_to", got[0])
+
+
+class Trades(unittest.TestCase):
+    def test_entry_then_exit_closes_last_open_trade(self):
+        import tempfile
+        from unittest import mock
+        f = Path(tempfile.mkdtemp()) / "trades.jsonl"
+        with mock.patch.object(fb, "TRADES", f):
+            fb.journal_trade({"id": "a", "ticker": "XYZ", "entry": {"price": 1}})
+            fb.journal_trade({"ticker": "XYZ", "exit": {"ts": "t", "price": 2}})
+            fb.journal_trade({"ticker": "ABC", "exit": {"ts": "t", "price": 2}})     # нет открытой — пропуск
+        rows = [json.loads(x) for x in f.read_text().splitlines()]
+        self.assertEqual((len(rows), rows[0]["exit"]["price"]), (1, 2))
 
 
 if __name__ == "__main__":

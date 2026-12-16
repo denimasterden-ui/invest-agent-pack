@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -40,6 +40,7 @@ class Health(unittest.TestCase):
         self.touch("regime/history.jsonl", json.dumps({"ts": "2026-12-15T11:37-05:00"}) + "\n")
         health.DELIVERIES.write_text(json.dumps({"ts": "2026-12-15T16:43+00:00", "how": "claude", "outbox": ["s-1-regime.txt"]}) + "\n")
         t = SESSION.timestamp() - 20
+        self.touch("here/rt_state.json", "{}")
         self.touch("here/quotes.json", json.dumps({"quotes": {"DX-Y.NYB": {"t": t}, "SPY": {"t": t}}}))
 
     def test_all_fresh_no_fails(self):
@@ -131,13 +132,19 @@ class Health(unittest.TestCase):
     def test_tv_webhook_down_fails(self):
         self.healthy()
         with unittest.mock.patch.object(health, "service_active", return_value=False):
-            self.assertEqual(health.checks(SESSION, {})[0][0], "TV-вебхук")
+            self.assertIn("TV-вебхук", [n for n, _ in health.checks(SESSION, {})])
 
 
     def test_tv_quotes_stale_in_session_fails(self):
         self.healthy()
         self.touch("here/quotes.json", json.dumps({"quotes": {"DX-Y.NYB": {"t": SESSION.timestamp() - 600}, "SPY": {"t": SESSION.timestamp()}}}))
         self.assertEqual(health.checks(SESSION, {}), [("котировки TV", "нет свежей цены DX-Y.NYB >3 мин — сборщик invest-tv-quotes стоит?")])
+
+
+    def test_rt_watch_stale_fails(self):
+        self.healthy()
+        self.touch("here/rt_state.json", "{}", at=SESSION - timedelta(minutes=5))
+        self.assertEqual(health.checks(SESSION, {})[0][0], "охрана позиций")
 
 
 if __name__ == "__main__":

@@ -102,6 +102,9 @@ def checks(now, offsets):
         old = [t for t in ("DX-Y.NYB", "SPY") if now.timestamp() - (dx.get(t, {}).get("t") or 0) > 180]
         if old:
             out.append(("котировки TV", f"нет свежей цены {', '.join(old)} >3 мин — сборщик invest-tv-quotes стоит?"))
+    rt = age_min(HERE / "rt_state.json", now)
+    if not service_active("invest-rt-watch") or rt is None or rt > 2:
+        out.append(("охрана позиций", "сервис invest-rt-watch не крутится — стопы и тейки в реальном времени не охраняются"))
     if not service_active("invest-tv-webhook"):
         out.append(("TV-вебхук", "сервис invest-tv-webhook не запущен — алерты TradingView не доходят"))
     bad = [r for r in runs(day) if r.get("rc") != 0]
@@ -153,6 +156,7 @@ def status(now=None):
         ("Обратная связь (TG)", 8, "обратная связь", mtime(POLL), None),
         ("TV-вебхук", 2, "TV-вебхук", mtime(HERE / "tv_alerts.jsonl"), None),
         ("Котировки TV", 1, "котировки TV", mtime(HERE / "quotes.json"), None),
+        ("Охрана позиций (RT)", 4, "охрана позиций", mtime(HERE / "rt_state.json"), None),
         ("Ошибки в логах", 5, None, None,
          ", ".join(f"{k} ×{v['times']}" for k, v in rep["fails"].items() if k.startswith("ошибки")) or None),
     ]
