@@ -210,11 +210,55 @@ def lower_peak(curve):
     return ("on" if rs < len(v) - 1 and v[-1] <= v[rs] - 0.10 else "wait"), text
 
 
+QUOTES = Path(os.environ.get("REGIME_QUOTES", Path(__file__).with_name("quotes.json")))   # сборщик TV (tv_quotes.py)
+
+
+def tv_merge(d, quotes, now=None):
+    """Последняя цена из TradingView поверх дневок yfinance: день котировки TV новее последней свечи — дописываем
+    свечу, тот же день — обновляем закрытие (хай/лой — от TV). Лечит пустую дневную свечу Yahoo (15.12: S&P «6,985»
+    от 14.12 вместо 6,893) и лаг ~10 мин в сессии. Только streaming и не старше 4 дней. → список обновлённых тикеров."""
+    import pandas as pd
+    now = now or datetime.now(ET)
+    done = []
+    for t, df in d.items():
+        q = quotes.get(t) or {}
+        if not q.get("price") or not q.get("t") or q.get("mode") != "streaming" or df.empty:
+            continue
+        ts = datetime.fromtimestamp(q["t"], ET)
+        if (now - ts).days > 4:
+            continue
+        day = pd.Timestamp(ts.date(), tz=df.index.tz or ET)
+        px, hi, lo = float(q["price"]), q.get("high"), q.get("low")
+        last_day = df.index[-1].normalize()
+        if day.normalize() > last_day:
+            row = {c: float("nan") for c in df.columns}
+            row.update(Open=px, High=hi or px, Low=lo or px, Close=px)
+            d[t] = pd.concat([df, pd.DataFrame([row], index=[day])])
+        elif day.normalize() == last_day:
+            df = df.copy()
+            df.loc[df.index[-1], "Close"] = px
+            if hi and lo:
+                df.loc[df.index[-1], ["High", "Low"]] = [max(hi, px), min(lo, px)]
+            d[t] = df
+        else:
+            continue
+        done.append(t)
+    return done
+
+
 def main():
     d = {t: yf.Ticker(t).history(period="1y").dropna(subset=["Close"]) for t in T}
     for t in T:  # свежий листинг (ANT): Yahoo отдаёт только 1d/5d
         if d[t].empty:
             d[t] = yf.Ticker(t).history(period="5d").dropna(subset=["Close"])
+    if QUOTES.exists():
+        try:
+            tv = tv_merge(d, json.loads(QUOTES.read_text()).get("quotes", {}))
+        except (ValueError, KeyError) as e:   # битый файл сборщика — считаем по Yahoo, как раньше
+            print(f"TV: не применил ({type(e).__name__})", file=sys.stderr)
+            tv = []
+        if tv:
+            print(f"TV: последняя цена от TradingView — {len(tv)} тикеров", file=sys.stderr)
     last = {t: float(d[t].Close.iloc[-1]) for t in T}
     # Устаревшие VIX9D/VIX3M: Yahoo (23.11) отдал VIX9D пятничным значением с сегодняшней датой → ложная кривая 1.62
     # и ложный «пик волны». Признак: бар не сегодняшний или close == вчерашний при VIX ±5%+. Тогда кривая — по прошлому дню.
