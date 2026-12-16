@@ -37,6 +37,7 @@ class Health(unittest.TestCase):
         self.touch("news/stories.json"), self.touch("here/board.json"), self.touch("log/engine"), self.touch("news/feedback.poll")
         self.touch("here/premarket/2026-12-15.json"), self.touch("here/premarket/2026-12-15.sent")
         self.touch("regime/history.jsonl", json.dumps({"ts": "2026-12-15T11:37-05:00"}) + "\n")
+        health.DELIVERIES.write_text(json.dumps({"ts": "2026-12-15T16:43+00:00", "how": "claude", "outbox": ["s-1-regime.txt"]}) + "\n")
 
     def test_all_fresh_no_fails(self):
         self.healthy()
@@ -83,14 +84,14 @@ class Health(unittest.TestCase):
         self.touch("here/premarket/2026-12-15.sent", "fallback\n🌅 Сводка")
         (self.tmp / "log/engine").unlink()                      # движок молчит → fail
         rows = [{"ts": "2026-12-15T15:12+00:00", "how": "claude", "outbox": ["x-1-regime.txt"]},
-                {"ts": "2026-12-15T15:58+00:00", "how": "server", "outbox": ["y-1-regime.txt"]},
+                {"ts": "2026-12-15T16:43+00:00", "how": "server", "outbox": ["y-1-regime.txt"]},
                 {"ts": "2026-12-15T10:10+00:00", "how": "claude", "outbox": [], "tag": "retro"}]
         health.DELIVERIES.write_text("\n".join(json.dumps(r) for r in rows))
         st = {r["stage"]: r for r in health.status(SESSION)["stages"]}
         self.assertEqual(st["Движок MVP"]["state"], "fail")
         self.assertEqual(st["Сводка"]["state"], "warn")
         self.assertEqual(st["Пульс"]["detail"], "сегодня без Claude 1 из 2")
-        self.assertEqual(st["Пульс"]["last"], "2026-12-15T15:58+00:00")
+        self.assertEqual(st["Пульс"]["last"], "2026-12-15T16:43+00:00")
         self.assertEqual(st["Ретро дня"]["state"], "ok")
         self.assertEqual(st["Новости · детектор"]["state"], "ok")
 
@@ -104,6 +105,16 @@ class Health(unittest.TestCase):
         st = health.status(SESSION)
         self.assertEqual({r["stage"]: r["state"] for r in st["stages"]}["Claude-раннер"], "fail")
         self.assertEqual(st["today"]["runner"], {"pulse": {"ok": 1, "runs": 2, "out_tokens": 900}})
+
+
+    def test_pulse_silence_over_40_min_fails(self):
+        self.healthy()
+        health.DELIVERIES.write_text(json.dumps({"ts": "2026-12-15T16:13+00:00", "how": "server", "outbox": ["s"]}) + "\n")
+        self.assertEqual(health.checks(SESSION, {}), [("Пульс", "последняя доставка слота 47 мин назад (норма ≤40)")])
+        health.DELIVERIES.write_text(json.dumps({"ts": "2026-12-15T16:13+00:00", "how": "claude", "outbox": [], "tag": "retro"}) + "\n")
+        self.assertEqual(health.checks(SESSION, {})[0][1], "ни одной доставки слота за сегодня")
+        st = {r["stage"]: r["state"] for r in health.status(SESSION)["stages"]}
+        self.assertEqual(st["Пульс"], "fail")
 
 
 if __name__ == "__main__":

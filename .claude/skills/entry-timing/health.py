@@ -70,6 +70,13 @@ def checks(now, offsets):
                    if a is None or a > 40 else None)
     if "07:05" <= hm <= "17:55":
         out.append(stale("движок MVP", LOGS[3], now, 10))
+    if "10:00" <= hm <= "16:55":   # Пульс: слот каждые 30 мин, досылка через 20 — тишина >40 мин значит, не ушло ничего
+        deliv = [json.loads(x) for x in DELIVERIES.read_text().splitlines() if x.strip()] if DELIVERIES.exists() else []
+        last = max((datetime.fromisoformat(r["ts"]) for r in deliv if r["how"] == "server" or r.get("outbox")), default=None)
+        gap = (now - last).total_seconds() / 60 if last else None
+        if gap is None or gap > 40:
+            out.append(("Пульс", "ни одной доставки слота за сегодня" if gap is None or last.astimezone(ET).date() != day
+                        else f"последняя доставка слота {gap:.0f} мин назад (норма ≤40)"))
     if hm >= "08:00" and not (HERE / "premarket" / f"{day}.json").exists():
         out.append(("снимок премаркета", f"нет premarket/{day}.json"))
     if hm >= "09:15" and not (HERE / "premarket" / f"{day}.sent").exists():
@@ -113,7 +120,7 @@ def status(now=None):
         ("Движок MVP", 1, "движок MVP", mtime(LOGS[3]), None),
         ("Снимок премаркета", 0, "снимок премаркета", mtime(HERE / "premarket" / f"{day}.json"), None),
         ("Сводка", 2, "Сводка", mtime(sent), "ушла запасной без Claude" if rep["svodka"] == "запасная без Claude" else None),
-        ("Пульс", 2, None, last(pulse),
+        ("Пульс", 2, "Пульс", last(pulse),
          f"сегодня без Claude {rep['pulse']['server']} из {rep['pulse']['server'] + rep['pulse']['claude']}"
          if rep["pulse"]["server"] else None),
         ("Ретро дня", 8, None, last(retro),

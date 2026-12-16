@@ -79,6 +79,31 @@ SHOVELS = {"MRVL": 165.8, "COHR": 276.8, "VRT": 188.0, "DELL": 360.7, "AVGO": 34
 T += [t for t in SHOVELS if t not in T]
 
 
+# Гистерезис ламп (Ретро 15.12: SOX 8 смен за день — шум в Пульсе): смена цвета лампы попадает в «смены» только
+# после REGIME_CONFIRM прогонов подряд с новым цветом. 1 = без гистерезиса (как было). Режимы треков, вход и
+# сами лампы в regime.json/history не задерживаются — только строки смен ламп. Включать после отчёта FOMC 17.12.
+CONFIRM = int(os.environ.get("REGIME_CONFIRM", "1"))
+
+
+def confirm_lights(prev, pending, cur, n=None):
+    """prev — подтверждённые цвета, pending — {лампа: [кандидат, раз подряд]}, cur — цвета прогона.
+    -> (подтверждённые, pending, [(лампа, было, стало)])."""
+    n = n or CONFIRM
+    out, wait, flips = {}, {}, []
+    for name, st in cur.items():
+        old = prev.get(name)
+        if old in (None, st):
+            out[name] = st
+            continue
+        k = pending[name][1] + 1 if pending.get(name, [None])[0] == st else 1
+        if k >= n:
+            out[name] = st
+            flips.append((name, old, st))
+        else:
+            out[name], wait[name] = old, [st, k]
+    return out, wait, flips
+
+
 def lamp(track, name, value, fmt, green_dir, green_at, red_if, rule):
     """green_dir: 'above' — зелёный выше green_at, 'below' — ниже."""
     green = value > green_at if green_dir == "above" else value < green_at
@@ -410,14 +435,12 @@ def main():
             changed.append(f"{track} {prev['regimes'][track]} → {reg}")
     if prev.get("entry") not in (None, entry):
         changed.append(f"{ENTRY} {prev['entry']} → {entry}")
-    for name, st in lights.items():
-        if prev.get("lights", {}).get(name) not in (None, st):
-            old = prev["lights"][name]
-            changed.append(f"{name} {icon.get(old, old)} → {icon[st]}")
+    lights, pending, flips = confirm_lights(prev.get("lights", {}), prev.get("pending", {}), lights)
+    changed += [f"{name} {icon.get(old, old)} → {icon[st]}" for name, old, st in flips]
     for c in changed:
         print(f"CHANGED: {c}")
     STATE.parent.mkdir(parents=True, exist_ok=True)
-    STATE.write_text(json.dumps({"regimes": regimes, "entry": entry, "lights": lights, "warned": sorted(warned),
+    STATE.write_text(json.dumps({"regimes": regimes, "entry": entry, "lights": lights, "pending": pending, "warned": sorted(warned),
                                  "ts": now_et.isoformat()}, ensure_ascii=False))
     counts = " | ".join(f"{t} {regimes[t]} {sum(r['status'] == 'on' for r in rows if r['track'] == t)}/"
                         f"{sum(r['track'] == t for r in rows)}" for t in (FIN, AI)) + f"\n{HYP}: {hyp}\n{rev_line}\n{entry_line}"

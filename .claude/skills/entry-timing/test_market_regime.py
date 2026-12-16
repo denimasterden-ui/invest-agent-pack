@@ -474,5 +474,22 @@ class TestRevenueTrack(Base):
         self.assertIn("Доход ИИ · META", h["entry"]["lamps"])
 
 
+class Hysteresis(unittest.TestCase):
+    """Ретро 15.12: SOX 8 смен за день. Смена лампы — в «смены» только после N прогонов подряд."""
+    def test_flip_flop_suppressed_and_steady_change_confirmed(self):
+        cr = mr.confirm_lights
+        seq = ["on", "wait", "on", "wait", "wait", "wait"]          # дребезг, потом устойчивый жёлтый
+        prev, pend, flips = {}, {}, []
+        for st in seq:
+            prev, pend, f = cr(prev, pend, {"SOX": st}, 2)
+            flips += f
+        self.assertEqual(flips, [("SOX", "on", "wait")])          # одна смена вместо четырёх
+        self.assertEqual(prev, {"SOX": "wait"})
+
+    def test_n1_is_old_behaviour(self):
+        prev, pend, flips = mr.confirm_lights({"SOX": "on"}, {}, {"SOX": "off", "NEW": "on"}, 1)
+        self.assertEqual((prev, pend, flips), ({"SOX": "off", "NEW": "on"}, {}, [("SOX", "on", "off")]))
+
+
 if __name__ == "__main__":
     unittest.main()
