@@ -96,6 +96,12 @@ def checks(now, offsets):
     if idle:
         out.append(("качество Пульса", "Claude ответил «вне сессии» в часы рынка: "
                     + ", ".join(f"{datetime.fromisoformat(r['ts']).astimezone(ET):%H:%M}" for r in idle[-3:])))
+    q = HERE / "quotes.json"
+    if "09:32" <= hm <= "15:58":   # котировки TV: в сессию DXY и SPY должны обновляться
+        dx = json.loads(q.read_text())["quotes"] if q.exists() else {}
+        old = [t for t in ("DX-Y.NYB", "SPY") if now.timestamp() - (dx.get(t, {}).get("t") or 0) > 180]
+        if old:
+            out.append(("котировки TV", f"нет свежей цены {', '.join(old)} >3 мин — сборщик invest-tv-quotes стоит?"))
     if not service_active("invest-tv-webhook"):
         out.append(("TV-вебхук", "сервис invest-tv-webhook не запущен — алерты TradingView не доходят"))
     bad = [r for r in runs(day) if r.get("rc") != 0]
@@ -146,6 +152,7 @@ def status(now=None):
         ("Claude-раннер", 4, "Claude-раннер", last(runs(day)), None),
         ("Обратная связь (TG)", 8, "обратная связь", mtime(POLL), None),
         ("TV-вебхук", 2, "TV-вебхук", mtime(HERE / "tv_alerts.jsonl"), None),
+        ("Котировки TV", 1, "котировки TV", mtime(HERE / "quotes.json"), None),
         ("Ошибки в логах", 5, None, None,
          ", ".join(f"{k} ×{v['times']}" for k, v in rep["fails"].items() if k.startswith("ошибки")) or None),
     ]

@@ -15,7 +15,8 @@ REGIME_JSON = Path("/opt/invest-regime/regime.json")
 HISTORY = Path("/root/.cache/invest-regime/history.jsonl")
 BOARD_JSON = Path("/opt/invest-regime/board.json")         # watch_board.py из news_cron.sh
 WATCHLIST_JSON = Path("/opt/invest-regime/watchlist.json")  # мастер-список наблюдения (правка — scp из чата)
-TV_ALERTS = Path("/opt/invest-regime/tv_alerts.jsonl")      # tv_webhook.py: алерты TradingView в реальном времени
+TV_ALERTS = Path("/opt/invest-regime/tv_alerts.jsonl")
+TV_QUOTES = Path("/opt/invest-regime/quotes.json")       # tv_quotes.py: последние цены TradingView (websocket)      # tv_webhook.py: алерты TradingView в реальном времени
 GRACE = timedelta(minutes=10)                             # прогон идёт до ~5 мин; позже — считаем, что не прошёл
 
 
@@ -91,6 +92,19 @@ def tv_alerts(now, hours=24, path=TV_ALERTS):
     return [r for r in reversed(rows) if datetime.fromisoformat(r["at"]) >= cut]
 
 
+def quotes(now, names=None, path=TV_QUOTES):
+    """Последние цены TV по тикерам (по-yfinance), с возрастом цены в секундах."""
+    if not path.exists():
+        return []
+    rows = []
+    for t, q in json.loads(path.read_text())["quotes"].items():
+        if names and t not in names:
+            continue
+        rows.append({"ticker": t, "price": q.get("price"), "chg_pct": q.get("chg_pct"), "mode": q.get("mode"),
+                     "age_s": round(now.timestamp() - q["t"]) if q.get("t") else None})
+    return rows
+
+
 def read_history():
     if not HISTORY.exists():
         return []
@@ -142,6 +156,14 @@ def build_server():
                           "цена, таймфрейм, текст алерта Дениса. Свежие сверху.", annotations=ro)
     def tv_alerts_recent(hours: float = 24) -> dict:
         return {"rows": tv_alerts(datetime.now(timezone.utc), hours)}
+
+    @srv.tool(description="Котировки TradingView в реальном времени (без задержки yfinance): последняя цена, изменение "
+                          "за день %, mode (streaming — реальное время, delayed_streaming_900 — задержка 15 мин), "
+                          "age_s — сколько секунд назад была сделка. tickers — через запятую по-yfinance "
+                          "(DX-Y.NYB, ^TNX, ^VIX, AVGO…), пусто — все.", annotations=ro)
+    def quotes_latest(tickers: str = "") -> dict:
+        names = {t.strip().upper() for t in tickers.split(",") if t.strip()} or None
+        return {"rows": quotes(datetime.now(timezone.utc), names)}
 
     @srv.tool(description="Здоровье всего контура: звенья цепочки (данные → сторожа → Claude-задачи → доставка в TG → "
                           "Ретро) — состояние ok/warn/fail/idle, когда отработало последний раз, что не так; "

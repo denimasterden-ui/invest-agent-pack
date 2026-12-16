@@ -39,6 +39,8 @@ class Health(unittest.TestCase):
         self.touch("here/premarket/2026-12-15.json"), self.touch("here/premarket/2026-12-15.sent")
         self.touch("regime/history.jsonl", json.dumps({"ts": "2026-12-15T11:37-05:00"}) + "\n")
         health.DELIVERIES.write_text(json.dumps({"ts": "2026-12-15T16:43+00:00", "how": "claude", "outbox": ["s-1-regime.txt"]}) + "\n")
+        t = SESSION.timestamp() - 20
+        self.touch("here/quotes.json", json.dumps({"quotes": {"DX-Y.NYB": {"t": t}, "SPY": {"t": t}}}))
 
     def test_all_fresh_no_fails(self):
         self.healthy()
@@ -130,6 +132,12 @@ class Health(unittest.TestCase):
         self.healthy()
         with unittest.mock.patch.object(health, "service_active", return_value=False):
             self.assertEqual(health.checks(SESSION, {})[0][0], "TV-вебхук")
+
+
+    def test_tv_quotes_stale_in_session_fails(self):
+        self.healthy()
+        self.touch("here/quotes.json", json.dumps({"quotes": {"DX-Y.NYB": {"t": SESSION.timestamp() - 600}, "SPY": {"t": SESSION.timestamp()}}}))
+        self.assertEqual(health.checks(SESSION, {}), [("котировки TV", "нет свежей цены DX-Y.NYB >3 мин — сборщик invest-tv-quotes стоит?")])
 
 
 if __name__ == "__main__":

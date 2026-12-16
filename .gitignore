@@ -20,3 +20,6 @@ invest-dashboard/agent-run/runs/
 .agents/
 # рабочие черновики вердиктов (hq.py)
 .claude/skills/entry-timing/verdict_drafts.json
+# котировки TV (tv_quotes.py)
+.claude/skills/entry-timing/quotes.json
+.claude/skills/entry-timing/quotes/
