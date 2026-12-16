@@ -131,8 +131,10 @@ def main(argv):
 
     if os.path.exists(HQ) and first:
         day = str(first["c"].index[-1].date())
-        ev = [e for e in json.load(open(HQ)).get("events", []) if e["at"][:10] == day]
-        print("\nСобытия дня (hq.json): " + ("; ".join(f"{e['at'][11:16]} {e['label']}" for e in ev) if ev else "нет — сверить календарь ФРС/данных поиском"))
+        sys.path.insert(0, os.path.dirname(HQ))
+        from econ_calendar import events   # + макро-данные из фида (16.12.2026)
+        ev = [e for e in events(json.load(open(HQ)).get("events", [])) if e["at"][:10] == day]
+        print("\nСобытия дня (штаб + календарь): " + ("; ".join(f"{e['at'][11:16]} {e['label']}" for e in ev) if ev else "нет — сверить календарь ФРС/данных поиском"))
 
 
 if __name__ == "__main__":

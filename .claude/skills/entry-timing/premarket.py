@@ -68,10 +68,11 @@ def calendar(today, days=2):
     ev = ast.literal_eval(node.value)
     lo, hi = today.isoformat(), (today + timedelta(days=days)).isoformat()
     out = [{"date": d, "what": w} for d, w in ev if lo <= d <= hi]
+    from econ_calendar import events   # + макро-данные из фида — 16.12.2026
     hq = HERE / "hq.json"   # события-пересчёты штаба (отчёты, данные) — 14.12.2026
     if hq.exists():
         out += [{"date": e["at"][:10], "what": f"{e['label']} · {e['at'][11:16]} ET"}
-                for e in json.loads(hq.read_text()).get("events", []) if lo <= e["at"][:10] <= hi]
+                for e in events(json.loads(hq.read_text()).get("events", [])) if lo <= e["at"][:10] <= hi]
     return sorted(out, key=lambda e: e["date"])
 
 

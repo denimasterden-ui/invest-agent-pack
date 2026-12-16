@@ -280,10 +280,18 @@ def apply(drafts, event, lamp, today, d):
     return done
 
 
+def load_cfg():
+    """hq.json + календарь макро-данных из фида (econ_calendar.py): ручное событие в ту же минуту главнее."""
+    from econ_calendar import events
+    cfg = json.loads(CONFIG.read_text())
+    cfg["events"] = events(cfg["events"])
+    return cfg
+
+
 def draft_text(drafts, event, d):
     """Одно сообщение в Telegram: черновики события на подтверждение."""
     xs = [x for x in drafts.values() if x["event"] == event and not x["applied"]]
-    label = next(e["label"] for e in json.loads(CONFIG.read_text())["events"] if e["id"] == event)
+    label = next(e["label"] for e in load_cfg()["events"] if e["id"] == event)
     lines = [f"📝 Черновик вердикта · {label}"]
     for x in xs:
         was = find_card(x["lamp"], d)[2].get("status")
@@ -299,7 +307,7 @@ def drafts_cli(argv):
     drafts = json.loads(DRAFTS.read_text()) if DRAFTS.exists() else {}
     now = datetime.now(ET)
     if argv[0] == "due":
-        print(json.dumps(due(json.loads(CONFIG.read_text()), drafts, now, HERE), ensure_ascii=False, indent=1))
+        print(json.dumps(due(load_cfg(), drafts, now, HERE), ensure_ascii=False, indent=1))
         return
     if argv[0] == "draft":
         new = json.loads(Path(argv[1]).read_text())
@@ -314,7 +322,7 @@ def drafts_cli(argv):
 def main():
     if len(sys.argv) > 1 and sys.argv[1] in ("due", "draft", "apply"):
         return drafts_cli(sys.argv[1:])
-    cfg = json.loads(CONFIG.read_text())
+    cfg = load_cfg()
     rpath = Path(sys.argv[sys.argv.index("--regime") + 1]) if "--regime" in sys.argv else REGIME
     rows = json.loads(rpath.read_text())["rows"]
     ts = sorted(set(tickers(cfg["hypotheses"]) + tickers(cfg["budget"])
