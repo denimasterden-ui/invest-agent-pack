@@ -3,12 +3,13 @@
 
   python health.py check              # cron каждые 30 мин: проверить, записать в health.jsonl, алерт по новым провалам
   python health.py day [YYYY-MM-DD]   # JSON дня для «Ретро»: провалы, доставка Пульса (Claude/сервер), как ушла Сводка
+  python health.py status             # сквозной статус цепочки: звено, слой, ok/warn/fail/idle, последний раз (MCP contour_status)
 
 Время — по ET внутри скрипта: переход на летнее время правки cron не требует.
 """
 import json
 import sys
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -18,6 +19,7 @@ REGIME = Path.home() / ".cache" / "invest-regime"
 NEWS = Path.home() / ".cache" / "invest-news"
 HEALTH = REGIME / "health.jsonl"
 STATE = REGIME / "health_state.json"
+STATUS = REGIME / "status.json"
 DELIVERIES = NEWS / "deliveries.jsonl"
 LOGS = [Path("/var/log") / n for n in ("invest-regime.log", "invest-news.log", "invest-premarket.log", "regime-engine.log")]
 
@@ -74,6 +76,45 @@ def checks(now, offsets):
     return [c for c in out if c]
 
 
+def status(now=None):
+    """Сквозной статус цепочки: данные → сторожа → Claude-задачи → доставка → Ретро. fail — то же, что даёт алерт."""
+    now = now or datetime.now(timezone.utc)
+    et = now.astimezone(ET)
+    day = et.date()
+    fails = dict(checks(now, {}))            # {} — логи не перечитываем: ошибки берём из журнала проверок
+    rep = day_report(day)
+    deliv = [json.loads(x) for x in DELIVERIES.read_text().splitlines() if x.strip()] if DELIVERIES.exists() else []
+    last = lambda rows: rows[-1]["ts"] if rows else None
+    pulse = [r for r in deliv if r["how"] == "server" or r.get("outbox")]
+    retro = [r for r in deliv if r.get("tag") == "retro"]
+    mtime = lambda f: datetime.fromtimestamp(f.stat().st_mtime, timezone.utc).isoformat(timespec="minutes") if f.exists() else None
+    a = last_regime(now)
+    sent = HERE / "premarket" / f"{day}.sent"
+    rows = [
+        ("Новости · детектор", 1, "новости", mtime(NEWS / "stories.json"), None),
+        ("Табло", 1, "табло", mtime(HERE / "board.json"), None),
+        ("Светофор · уровни · штаб", 1, "светофор",
+         (now - timedelta(minutes=a)).isoformat(timespec="minutes") if a is not None else None, None),
+        ("Движок MVP", 1, "движок MVP", mtime(LOGS[3]), None),
+        ("Снимок премаркета", 0, "снимок премаркета", mtime(HERE / "premarket" / f"{day}.json"), None),
+        ("Сводка", 2, "Сводка", mtime(sent), "ушла запасной без Claude" if rep["svodka"] == "запасная без Claude" else None),
+        ("Пульс", 2, None, last(pulse),
+         f"сегодня без Claude {rep['pulse']['server']} из {rep['pulse']['server'] + rep['pulse']['claude']}"
+         if rep["pulse"]["server"] else None),
+        ("Ретро дня", 8, None, last(retro),
+         "не было больше 30 ч" if et.weekday() in (1, 2, 3, 4, 5) and (not retro or
+                                    (now - datetime.fromisoformat(retro[-1]["ts"])).total_seconds() > 30 * 3600) else None),
+        ("Ошибки в логах", 5, None, None,
+         ", ".join(f"{k} ×{v['times']}" for k, v in rep["fails"].items() if k.startswith("ошибки")) or None),
+    ]
+    out = []
+    for stage, layer, key, seen, warn in rows:
+        state = "fail" if key in fails else "warn" if warn else "idle" if et.weekday() > 4 else "ok"
+        out.append({"stage": stage, "layer": layer, "state": state, "last": seen,
+                    "detail": fails.get(key) or warn or ""})
+    return {"as_of": now.isoformat(timespec="minutes"), "stages": out, "today": rep}
+
+
 def check(now=None):
     now = now or datetime.now(timezone.utc)
     state = json.loads(STATE.read_text()) if STATE.exists() else {}
@@ -95,6 +136,7 @@ def check(now=None):
                         + "\n\nПовтор по этой проверке — завтра. Подробности — в «Ретро дня».")
         alerted += [n for n, _ in new]
     STATE.write_text(json.dumps(state, ensure_ascii=False))
+    STATUS.write_text(json.dumps(status(now), ensure_ascii=False, indent=1))
     print(f"проверок с провалом {len(fails)}, новых алертов {len(new)}")
     return 0
 
@@ -123,6 +165,9 @@ def main(argv):
     cmd = argv[0] if argv else "check"
     if cmd == "check":
         return check()
+    if cmd == "status":
+        print(json.dumps(status(), ensure_ascii=False, indent=1))
+        return 0
     if cmd == "day":
         d = date.fromisoformat(argv[1]) if len(argv) > 1 else datetime.now(ET).date()
         print(json.dumps(day_report(d), ensure_ascii=False, indent=1))

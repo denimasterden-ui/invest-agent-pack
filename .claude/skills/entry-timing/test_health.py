@@ -22,7 +22,7 @@ class Health(unittest.TestCase):
         self.p = unittest.mock.patch.multiple(
             health, REGIME=self.tmp / "regime", NEWS=self.tmp / "news", HERE=self.tmp / "here",
             HEALTH=self.tmp / "regime/health.jsonl", STATE=self.tmp / "regime/health_state.json",
-            DELIVERIES=self.tmp / "news/deliveries.jsonl", LOGS=[self.tmp / "log" / n for n in ("a", "b", "c", "engine")])
+            DELIVERIES=self.tmp / "news/deliveries.jsonl", STATUS=self.tmp / "regime/status.json", LOGS=[self.tmp / "log" / n for n in ("a", "b", "c", "engine")])
         self.p.start()
         self.addCleanup(self.p.stop)
 
@@ -75,6 +75,23 @@ class Health(unittest.TestCase):
         r = health.day_report(datetime(2026, 12, 15).date())
         self.assertEqual(r["pulse"], {"claude": 1, "server": 1, "news_only": 1})
         self.assertEqual(r["svodka"], "запасная без Claude")
+
+
+    def test_status_chain_marks_fail_warn_and_retro(self):
+        self.healthy()
+        self.touch("here/premarket/2026-12-15.sent", "fallback\n🌅 Сводка")
+        (self.tmp / "log/engine").unlink()                      # движок молчит → fail
+        rows = [{"ts": "2026-12-15T15:12+00:00", "how": "claude", "outbox": ["x-1-regime.txt"]},
+                {"ts": "2026-12-15T15:58+00:00", "how": "server", "outbox": ["y-1-regime.txt"]},
+                {"ts": "2026-12-15T10:10+00:00", "how": "claude", "outbox": [], "tag": "retro"}]
+        health.DELIVERIES.write_text("\n".join(json.dumps(r) for r in rows))
+        st = {r["stage"]: r for r in health.status(SESSION)["stages"]}
+        self.assertEqual(st["Движок MVP"]["state"], "fail")
+        self.assertEqual(st["Сводка"]["state"], "warn")
+        self.assertEqual(st["Пульс"]["detail"], "сегодня без Claude 1 из 2")
+        self.assertEqual(st["Пульс"]["last"], "2026-12-15T15:58+00:00")
+        self.assertEqual(st["Ретро дня"]["state"], "ok")
+        self.assertEqual(st["Новости · детектор"]["state"], "ok")
 
 
 if __name__ == "__main__":

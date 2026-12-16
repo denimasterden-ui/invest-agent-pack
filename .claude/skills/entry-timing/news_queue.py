@@ -6,7 +6,7 @@
 
   python news_queue.py pending [--hours 24]          # JSON: неопубликованное срочное + признаки
   python news_queue.py digest 18                     # JSON: сюжеты за N ч (≥2 ист.) + признаки — для сводки
-  python news_queue.py publish --ids a,b [--outbox f1,f2] [--silent] [--dry] < text.txt  # отправить и пометить
+  python news_queue.py publish --ids a,b [--outbox f1,f2] [--silent] [--tag retro] [--dry] < text.txt  # отправить и пометить
   python news_queue.py mark --ids c,d                # шум: убрать из очереди без отправки
   python news_queue.py flush --older 15              # досылка: ящик, не забранный «Пульсом» за N мин
 
@@ -82,10 +82,11 @@ def send(text, silent=False):
                            timeout=15)
 
 
-def log_delivery(now, how, outbox):
+def log_delivery(now, how, outbox, tag=None):
     DELIVERIES.parent.mkdir(parents=True, exist_ok=True)
     with DELIVERIES.open("a") as fh:
-        fh.write(json.dumps({"ts": now.isoformat(timespec="minutes"), "how": how, "outbox": outbox}) + "\n")
+        fh.write(json.dumps({"ts": now.isoformat(timespec="minutes"), "how": how, "outbox": outbox,
+                             **({"tag": tag} if tag else {})}) + "\n")
 
 
 def load_env():
@@ -142,7 +143,8 @@ def main(argv):
             for name in (argv[argv.index("--outbox") + 1].split(",") if "--outbox" in argv else []):
                 if name and (OUTBOX / Path(name).name).exists():
                     (OUTBOX / Path(name).name).unlink()
-            log_delivery(now, "claude", [n for n in (argv[argv.index("--outbox") + 1].split(",") if "--outbox" in argv else []) if n])
+            log_delivery(now, "claude", [n for n in (argv[argv.index("--outbox") + 1].split(",") if "--outbox" in argv else []) if n],
+                         argv[argv.index("--tag") + 1] if "--tag" in argv else None)
         print(f"{'dry: ' if '--dry' in argv else ''}отправлено, помечено {len(ids)}")
         return 0
     else:

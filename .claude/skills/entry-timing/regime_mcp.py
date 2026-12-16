@@ -128,6 +128,13 @@ def build_server():
     def watch_levels() -> dict:
         return {"rows": json.loads(BOARD_JSON.read_text())["levels"]}
 
+    @srv.tool(description="Здоровье всего контура: звенья цепочки (данные → сторожа → Claude-задачи → доставка в TG → "
+                          "Ретро) — состояние ok/warn/fail/idle, когда отработало последний раз, что не так; "
+                          "today — доставка Пульса (Claude/без Claude), как ушла Сводка, провалы дня.", annotations=ro)
+    def contour_status() -> dict:
+        import health
+        return health.status()
+
     return srv
 
 
