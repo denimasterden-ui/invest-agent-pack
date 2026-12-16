@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-10",
+ "updated": "2026-12-15",
  "note": "status: hold/cut/wait. Цвет только по официальным гайдам и цифрам; новости — подпись с тоном.",
  "companies": [
   {
@@ -42,11 +42,11 @@
   {
    "ticker": "ORCL",
    "what": "Капекс FY27 $90–95B: 🟢 сохранён или выше · 🔴 урезан, net capex/FCF хуже · сейчас: FY27 капекс $90–95B, net cash ≤$70B; план привлечь ~$40B",
-   "status": "wait",
+   "status": "hold",
    "next_event": {
-    "date": "2026-12-14",
-    "approx": false,
-    "label": "FQ2 FY27 после закрытия"
+    "date": "2027-03-10",
+    "approx": true,
+    "label": "ORCL FQ3 FY27"
    },
    "news": [
     {
@@ -66,8 +66,15 @@
      "text": "Контракт с OpenAI «fully funded» (только вторичный источник)",
      "tone": "0",
      "source": "https://infraday.com/2026/11/21/oracle-openai-data-center-funding-texas-stargate/"
+    },
+    {
+     "date": "2026-12-14",
+     "text": "Подтвердил капекс FY27 $90–95B (net ~$70B); FCF Q2 −$24.4B, 2П ~−$5B; новых размещений до FY30 не планирует",
+     "tone": "+",
+     "source": "https://investor.oracle.com/investor-news/news-details/2026/Oracle-announces-Strong-Q2-Results-beating-revenue-guidance-by-nearly-1-billion/default.aspx"
     }
-   ]
+   ],
+   "verdict": "FQ2 FY27: капекс FY27 $90–95B и net ~$70B подтверждены, FCF Q2 −$24.4B (перенос капекса вперёд), полностью профинансирован до FY30 · след.: ~2027-03-10 FQ3 FY27"
   },
   {
    "ticker": "MU",
