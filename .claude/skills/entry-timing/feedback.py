@@ -94,6 +94,8 @@ def main(argv):
         if cmds:
             done = set(json.loads(DONE.read_text())) if DONE.exists() else set()
             DONE.write_text(json.dumps(sorted(done | set(cmds))))
+        for text in rt_watch.recompute_cards():       # карточки метода дня — пересчёт на открытии
+            news_queue.send(text)
         if free:
             news_queue.send(f"📝 Принял {len(free)} — разберу в ближайшем Пульсе, итог дня — в Ретро.", silent=True)
         if ups:

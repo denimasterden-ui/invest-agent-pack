@@ -61,11 +61,28 @@ def profile(bars, prev_close, implied_move, iv=None, hv20=None, now=None):
 
 
 def fetch(ticker, now):
+    prev_close, move, iv, hv20, bars = inputs(ticker, now)
+    out = profile(bars, prev_close, move, iv, hv20, now)
+    out["stale_iv"] = not ("09:30" <= now.strftime("%H:%M") < "16:00" and now.weekday() < 5)
+    return out
+
+
+def inputs(ticker, now):
+    """Сырьё профиля: (вчерашнее закрытие, ожидаемый ход дня, ATM IV, HV20, 5-минутки сегодня). До открытия bars = []."""
     import yfinance as yf
     t = yf.Ticker(ticker)
     d = t.history(period="2mo", interval="1d")
     day = now.date()
-    daily = d[d.index.date < day]
+    daily = d[d.index.date < day].copy()
+    if math.isnan(daily.Close.iloc[-1]):      # yfinance иногда отдаёт свежую дневную свечу пустой — берём 5-минутки
+        m5 = t.history(period="5d", interval="5m")
+        m5.index = m5.index.tz_convert(ET)
+        last = daily.index[-1].date()
+        s = m5[(m5.index.date == last) & (m5.index.strftime("%H:%M") < "16:00")].Close.dropna()
+        daily.loc[daily.index[-1], "Close"] = float(s.iloc[-1]) if len(s) else float("nan")
+    daily = daily.dropna(subset=["Close"])
+    if daily.index[-1].date() != d[d.index.date < day].index[-1].date():
+        raise ValueError("нет закрытия прошлой сессии")
     prev_close = float(daily.Close.iloc[-1])
     rets = [math.log(a / b) for a, b in zip(daily.Close.iloc[-20:], daily.Close.iloc[-21:-1])]
     hv20 = (sum(r * r for r in rets) / len(rets)) ** 0.5 * math.sqrt(252)
@@ -85,9 +102,7 @@ def fetch(ticker, now):
         days = max((date.fromisoformat(exps[0]) - day).days, 0) + 1
         move = (mid(c) + mid(p)) / math.sqrt(days)
         iv = float((c.impliedVolatility.iloc[0] + p.impliedVolatility.iloc[0]) / 2) or None
-    out = profile(bars, prev_close, move, iv, hv20, now)
-    out["stale_iv"] = not ("09:30" <= now.strftime("%H:%M") < "16:00" and now.weekday() < 5)
-    return out
+    return prev_close, move, iv, hv20, bars
 
 
 def main(argv):

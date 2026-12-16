@@ -29,8 +29,8 @@ WATCHLIST = HERE / "watchlist.json"
 BOARD_JSON = HERE / "board.json"
 URL = "wss://data.tradingview.com/socket.io/websocket"
 BOARD = ["SPY", "QQQ", "IWM", "RSP", "QQQE", "SMH", "XLK", "XLF", "XLE", "XLV"]
-MACRO = ["DX-Y.NYB", "^TNX", "^VIX", "HYG"]
-TV = {"DX-Y.NYB": "TVC:DXY", "^TNX": "TVC:US10Y", "^VIX": "TVC:VIX", "BTC-USD": "BITSTAMP:BTCUSD",
+MACRO = ["DX-Y.NYB", "^TNX", "^VIX", "HYG", "^GSPC", "^NDX", "BIZD", "GLD"]   # лампы Финусловий (живой режим)
+TV = {"DX-Y.NYB": "TVC:DXY", "^TNX": "TVC:US10Y", "^VIX": "TVC:VIX", "^GSPC": "TVC:SPX", "^NDX": "TVC:NDX", "BTC-USD": "BITSTAMP:BTCUSD",
       "ETH-USD": "BITSTAMP:ETHUSD"}
 FIELDS = ["lp", "lp_time", "update_mode", "chp", "volume"]
 KEEP_DAYS = 10

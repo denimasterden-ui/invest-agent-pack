@@ -3,13 +3,19 @@
 Сервер: systemd `invest-rt-watch`. Цены — quotes.json (tv_quotes.py, секунды), уровни — rt_watch.json.
 Уровни ставятся строгими командами боту в Telegram (их разбирает feedback.py poll, раз в минуту):
 
-  смотрю XYZ зона 95-98 слом 90      присмотр: «👀 в зоне», «▶ сигнал входа» (отскок от лоя в зоне), «✗ ниже слома»
+  смотрю XYZ                         присмотр по методу дня: карточка (зона у ожидаемого лоя, тейк к закрытию и
+                                     хаю, стоп, слом тезиса из сторожа), пересчёт на открытии в 09:35
+  смотрю XYZ зона 95-98 слом 90      то же с зоной вручную: «👀 в зоне», «▶ сигнал входа» (отскок), «✗ ниже слома»
   взял XYZ 105C 16.01 x2 @3.20 стоп 97 тейк 104,108 перенос нет
   взял XYZ x100 @100.5 стоп 97 тейк 104  позиция: «⚠ у стопа», «🛑 стоп», «🎯 тейк N», «⏰ 15:30 перенос»
   закрыл XYZ @2.70                        снять позицию (цена выхода — в журнал сделок)
   снять XYZ                                 снять присмотр
   охрана                                    что сейчас на охране
   python rt_watch.py list                   то же из командной строки (Пульс через invest-ctl guard)
+
+Живой режим: лампы трека Финусловия пересчитываются по котировкам TV с порогами и правилом светофора
+(regime.json), с защитой от дребезга (за порог на ≥0.1% и 3 минуты). Смена — сразу в TG. Официальный режим —
+светофор; живой — опережающая оценка. Кривая VIX в TV без входа с задержкой — берётся у светофора.
 
 Стоп, тейки и зона — по цене бумаги. Путы — зеркально (стоп выше, тейк ниже). P/L опциона — оценка Black-Scholes
 с IV из цены входа (≈). Решение о сделке за Денисом: сервис только сообщает.
@@ -29,6 +35,11 @@ QUOTES = HERE / "quotes.json"
 WATCH = HERE / "rt_watch.json"          # что на охране (пишет feedback.py через handle)
 STATE = HERE / "rt_state.json"          # что уже сработало сегодня + лои в зоне; mtime — пульс для health
 REGIME = HERE / "regime.json"
+LEVELS = HERE / "levels.json"           # уровни сторожа: слом и триггер тезиса (entry-timing)
+MAX_WATCH = 10                          # присмотр — ограниченный перечень
+LIVE = {"S&P 500": "^GSPC", "NDX": "^NDX", "VIX": "^VIX", "HYG · кредит": "HYG", "Доллар DXY": "DX-Y.NYB",
+        "10-летние UST": "^TNX", "BIZD · частный кредит": "BIZD", "GLD · делевередж": "GLD"}
+BAND, HOLD = 0.001, 180                 # дребезг ламп: за порог на 0.1% (10y — 0.02 п.п.) и 3 минуты
 NEAR = 0.003                            # «у стопа» — ближе 0.3%
 BOUNCE = 0.005                          # сигнал входа — отскок от лоя в зоне на 0.5%
 FRESH = 120                             # цена старше 2 мин — не судим
@@ -41,6 +52,7 @@ CMD_TAKE = re.compile(
     rf"(?:\s+тейк\s+(?P<tp>{NUM}(?:\s*[,/]\s*{NUM})*))?(?P<rest>.*)$", re.I)
 CMD_SEE = re.compile(rf"^смотрю\s+(?P<t>{TICK})\s+зона\s+(?P<lo>{NUM})\s*[-–]\s*(?P<hi>{NUM})"
                      rf"(?:\s+слом\s+(?P<brk>{NUM}))?\s*$", re.I)
+CMD_SEE_DAY = re.compile(rf"^смотрю\s+(?P<t>{TICK})\s*$", re.I)
 CMD_CLOSE = re.compile(rf"^закрыл\s+(?P<t>{TICK})(?:\s+@(?P<px>{NUM}))?\s*$", re.I)
 CMD_DROP = re.compile(rf"^снять\s+(?P<t>{TICK})\s*$", re.I)
 
@@ -71,6 +83,19 @@ def handle(text, now=None, quotes=None, watch_path=None):
     spot = lambda t: (quotes.get(t) or {}).get("price")
     if text.lower() == "охрана":
         return summary(w, quotes), None
+    if (m := CMD_SEE.match(text) or CMD_SEE_DAY.match(text)) and m["t"].upper() not in {c["ticker"] for c in w["candidates"]} \
+            and len(w["candidates"]) >= MAX_WATCH:
+        return f"✗ присмотр ограничен {MAX_WATCH} бумагами — сними лишнюю: снять ТИКЕР", None
+    if m := CMD_SEE_DAY.match(text):
+        t = m["t"].upper()
+        try:
+            c, msg = day_card(t, now, spot(t))
+        except Exception as e:  # нет данных yfinance/опционов
+            return f"✗ {t}: карточку дня не посчитал ({type(e).__name__}) — задай зону вручную: смотрю {t} зона A-B", None
+        if c:
+            w["candidates"] = [x for x in w["candidates"] if x["ticker"] != t] + [c]
+            save(watch_path, w)
+        return msg, None
     if m := CMD_SEE.match(text):
         t, lo, hi = m["t"].upper(), float(m["lo"]), float(m["hi"])
         if lo >= hi:
@@ -127,6 +152,157 @@ def handle(text, now=None, quotes=None, watch_path=None):
     return None
 
 
+def thesis_levels(t):
+    """Уровни бумаги в стороже (levels.json — их ставит анализ, который вывел бумагу в присмотр: сила бумаг,
+    entry-timing и т.п.): отмена входа (invalidation ниже), зона покупки (trigger ниже — «ретест/вход у X»),
+    продолжение (trigger выше). → (отмена, покупка, продолжение), каждый (цена, id) или None."""
+    lv = [x for x in load(LEVELS, {"levels": []})["levels"] if x.get("ticker") == t and x.get("price")]
+    pick = lambda kind, side, f: f(((x["price"], x["id"]) for x in lv if x.get("kind") == kind and x.get("side") == side),
+                                   default=None)
+    return pick("invalidation", "below", max), pick("trigger", "below", max), pick("trigger", "above", min)
+
+
+def session_day(et):
+    """Сессия, под которую строим карточку: после 16:00 ET и в выходные — следующая."""
+    d = et.date()
+    if et.weekday() > 4 or et.strftime("%H:%M") >= "16:00":
+        d = date.fromordinal(d.toordinal() + 1)
+        while d.weekday() > 4:
+            d = date.fromordinal(d.toordinal() + 1)
+    return d
+
+
+def day_card(t, now, spot, inputs=None):
+    """Карточка сделки → (кандидат или None, ответ боту). Метод (на проверке):
+    зона входа — из уровней сторожа (trigger ниже цены — «вход у X»), низ — уровень отмены или ожидаемый лой дня;
+    нет такого уровня — от ожидаемого лоя (закрытие − ход) до полхода вниз. Ожидаемый ход — по ATM-стрэддлу.
+    Тейк 1 — середина между верхом зоны и ожидаемым хаем, тейк 2 — ожидаемый хай. Стоп — под низом зоны на ¼ хода."""
+    et = now.astimezone(ET)
+    day = session_day(et)
+    if inputs is None:
+        import day_profile as dp
+        inputs = dp.inputs(t, datetime(day.year, day.month, day.day, 9, 0, tzinfo=ET) if day != et.date() else et)
+    pc, move, iv, hv20, bars = inputs
+    src = "стрэддл"
+    if not move:
+        move, src = pc * hv20 / 252 ** 0.5, "HV20 — опционов нет"
+    cancel, buy, cont = thesis_levels(t)
+    d_lo, d_hi = pc - move, pc + move
+    if buy:
+        hi, lo, zsrc = buy[0], max(cancel[0] if cancel else d_lo, d_lo), f"сторож {buy[1]}"
+        if hi < d_lo:
+            zsrc += ", ниже ожидаемого лоя — сегодня маловероятно"
+    else:
+        hi, lo, zsrc = pc - move / 2, d_lo, "метод дня"
+        if cancel and cancel[0] > lo:
+            lo, zsrc = cancel[0], f"метод дня, низ — отмена {cancel[1]}"
+    if cancel and cancel[0] >= hi:
+        return None, (f"✗ {t}: уровень отмены {cancel[1]} {cancel[0]:g} выше зоны лоя дня ({d_lo:.2f}–{hi:.2f}) — "
+                      f"по методу входа нет. Своя зона: смотрю {t} зона A-B")
+    stop = lo - move / 4
+    tp1 = (hi + d_hi) / 2
+    ratio = iv / hv20 if iv and hv20 else None
+    cls = ("дорогие — спреды/продажа" if ratio > 1.3 else "дешёвые — покупка допустима" if ratio < 0.9
+           else "средние — debit-спред") if ratio else "IV нет"
+    c = {"ticker": t, "lo": round(lo, 2), "hi": round(hi, 2), "break": round(stop, 2), "tps": [round(tp1, 2), round(d_hi, 2)],
+         "method": "day", "pc": pc, "move": round(move, 2), "cancel": cancel and cancel[0], "cont": cont and cont[0],
+         "set": now.isoformat(timespec="minutes"), "card_day": day.isoformat(), "open_card": bool(bars)}
+    when = "по первым минутам сессии" if bars else f"на {day:%d.%m} до открытия — пересчитаю в 09:35 ET"
+    msg = (f"👀 Присмотр {t} · {when}\n"
+           f"Закрытие {pc:.2f}, ожидаемый ход ±{move:.2f} ({move / pc:.1%}, {src}) → лой дня ≈{d_lo:.2f}, хай ≈{d_hi:.2f}\n"
+           f"Зона входа {c['lo']:g}–{c['hi']:g} ({zsrc}) · тейк {c['tps'][0]:g} / {c['tps'][1]:g} · стоп {c['break']:g}\n"
+           f"Уровни сторожа: отмена {f'{cancel[0]:g} ({cancel[1]})' if cancel else '—'}, продолжение "
+           f"{f'{cont[0]:g} ({cont[1]})' if cont else '—'} · опционы: {cls}"
+           + (f" · сейчас {spot:g}" if spot else "") + "\nМетод на проверке. Решение за тобой.")
+    return c, msg
+
+
+def recompute_cards(now=None, watch_path=None):
+    """Пересчёт карточек метода дня на открытии (≥09:35 ET, раз в день). → тексты для TG."""
+    now = now or datetime.now(timezone.utc)
+    et, watch_path = now.astimezone(ET), watch_path or WATCH
+    if et.weekday() > 4 or not ("09:35" <= et.strftime("%H:%M") < "16:00"):
+        return []
+    w = load(watch_path, {"positions": [], "candidates": []})
+    quotes = load(QUOTES, {"quotes": {}})["quotes"]
+    out, today = [], et.date().isoformat()
+    for i, c in enumerate(w["candidates"]):
+        if c.get("method") != "day" or (c.get("card_day") == today and c.get("open_card")):
+            continue
+        try:
+            new, msg = day_card(c["ticker"], now, (quotes.get(c["ticker"]) or {}).get("price"))
+        except Exception:
+            continue
+        if new:
+            w["candidates"][i] = new
+            out.append("🔁 " + msg)
+    if out:
+        save(watch_path, w)
+    return out
+
+
+def lamp_rule(row):
+    """Строка лампы regime.json → (зелёная сторона below/above, порог зелёного, красная сторона, порог красного)."""
+    rule = row["rule"]
+    g = "below" if "🟢 ниже" in rule else "above"
+    red = re.sub(r"\(.*?\)", "", rule.split("🔴", 1)[1]) if "🔴" in rule else ""
+    nums = re.findall(r"\d[\d,]*(?:\.\d+)?", red)
+    r_at = float(nums[-1].replace(",", "")) if nums else None
+    return g, float(row["green_at"]), ("above" if "выше" in red else "below"), r_at
+
+
+def classify(v, rule):
+    g, g_at, r, r_at = rule
+    if (v < g_at) if g == "below" else (v > g_at):
+        return "on"
+    if r_at is not None and ((v > r_at) if r == "above" else (v < r_at)):
+        return "off"
+    return "wait"
+
+
+def regime_of(statuses):
+    on, off = sum(x == "on" for x in statuses), sum(x == "off" for x in statuses)
+    return "RISK-OFF" if off >= 3 else "RISK-ON" if on >= len(statuses) - 2 else "НЕЙТРАЛЬ"
+
+
+def live_regime(rows, quotes, st, now):
+    """Живые лампы Финусловий (меняет st["live"] на месте) → текст смены режима или None."""
+    fin = [r for r in rows if r.get("track") == "Финусловия" and r.get("green_at") is not None]
+    if not fin:
+        return None
+    lv = st.setdefault("live", {"lamps": {}})
+    moved = []
+    for r in fin:
+        cur = lv["lamps"].setdefault(r["name"], {"s": r["status"]})
+        q = quotes.get(LIVE.get(r["name"], ""), {})
+        if not (q.get("t") and now.timestamp() - q["t"] <= FRESH):
+            if r["name"] not in LIVE:
+                cur["s"] = r["status"]          # лампы без живой цены — как у светофора
+            continue
+        v, rule = q["price"], lamp_rule(r)
+        b = 0.02 / v if r["name"] == "10-летние UST" else BAND
+        lo, hi = classify(v * (1 - b), rule), classify(v * (1 + b), rule)
+        raw = lo if lo == hi else None           # у самого порога — не решаем
+        cur["v"] = v
+        if raw is None or raw == cur["s"]:
+            cur.pop("cand", None)
+            continue
+        if cur.get("cand") != raw:
+            cur.update(cand=raw, since=now.timestamp())
+        elif now.timestamp() - cur["since"] >= HOLD:
+            moved.append(f"{r['name']} {v:g} {cur['s']}→{raw}")
+            cur["s"] = raw
+            cur.pop("cand", None)
+    reg = regime_of([lv["lamps"][r["name"]]["s"] for r in fin])
+    prev, lv["regime"] = lv.get("regime"), reg
+    official = fin[0].get("regime")
+    if prev and prev != reg:
+        lv["since"] = now.astimezone(ET).strftime("%H:%M")
+        return (f"🔄 Финусловия live: {prev} → {reg} ({lv['since']} ET) · светофор: {official}\n"
+                + "; ".join(moved) + "\nОпережающая оценка по котировкам TV; официально — следующий прогон светофора.")
+    return None
+
+
 def label(p):
     return "акции" if p["kind"] == "stock" else f"{p['strike']:g}{'C' if p['kind'] == 'call' else 'P'} {p['expiry'][8:10]}.{p['expiry'][5:7]}"
 
@@ -135,7 +311,11 @@ def summary(w, quotes):
     px = lambda t: (quotes.get(t) or {}).get("price")
     lines = [f"🛡 {p['ticker']} {label(p)} ×{p['qty']} · сейчас {px(p['ticker'])} · стоп {p['stop']:g}"
              + (f" · тейк {', '.join(f'{x:g}' for x in p['tps'])}" if p["tps"] else "") for p in w["positions"]]
-    lines += [f"👀 {c['ticker']} зона {c['lo']:g}–{c['hi']:g} · сейчас {px(c['ticker'])}" for c in w["candidates"]]
+    lines += [f"👀 {c['ticker']} зона {c['lo']:g}–{c['hi']:g}" + (f" · тейк {c['tps'][0]:g}/{c['tps'][1]:g} · стоп {c['break']:g}"
+              if c.get("method") == "day" else "") + f" · сейчас {px(c['ticker'])}" for c in w["candidates"]]
+    live = load(STATE, {}).get("live", {})
+    if live.get("regime"):
+        lines.append(f"🔄 Финусловия live: {live['regime']}" + (f" (с {live['since']} ET)" if live.get("since") else ""))
     return "\n".join(lines) or "На охране ничего"
 
 
@@ -149,7 +329,10 @@ def option_pnl(p, s, now):
     return (dr.bs(p["kind"], s, p["strike"], dr.years(now, p["expiry"]), sig) - p["price"]) * p["qty"] * 100
 
 
-def regime_line():
+def regime_line(st=None):
+    live = (st or {}).get("live", {}).get("regime")
+    if live:
+        return f"Финусловия live {live}" + (" — сигнал против режима" if live == "RISK-OFF" else "")
     try:
         rows = load(REGIME, {"rows": []})["rows"]
         r = next(x["regime"] for x in rows if x.get("track") == "Финусловия")
@@ -165,6 +348,13 @@ def evaluate(w, quotes, st, now):
     if st.get("day") != day:
         st.update(day=day, fired=[], low={})
     out = []
+
+    try:
+        msg = live_regime(load(REGIME, {"rows": []})["rows"], quotes, st, now)
+    except (KeyError, ValueError, IndexError):
+        msg = None
+    if msg and et.weekday() < 5 and "09:25" <= et.strftime("%H:%M") <= "16:05":
+        out.append((f"live:{now.timestamp():.0f}", msg))
 
     def fire(key, text):
         if key not in st["fired"]:
@@ -184,12 +374,12 @@ def evaluate(w, quotes, st, now):
             continue
         if s <= c["hi"]:
             st["low"][t] = min(st["low"].get(t, s), s)
-            fire(f"{t}:zone", f"👀 {t} {s:g} в зоне входа {c['lo']:g}–{c['hi']:g} · {regime_line()}\nЖду отскока от лоя "
+            fire(f"{t}:zone", f"👀 {t} {s:g} в зоне входа {c['lo']:g}–{c['hi']:g} · {regime_line(st)}\nЖду отскока от лоя "
                               f"(+{BOUNCE:.1%}) — тогда сигнал.")
         lo = st["low"].get(t)
         if lo and s >= lo * (1 + BOUNCE) and s <= c["hi"] * (1 + 2 * BOUNCE):
             fire(f"{t}:entry", f"▶ {t}: сигнал входа · {s:g}, отскок от лоя {lo:g} (+{s / lo - 1:.1%}) в зоне "
-                               f"{c['lo']:g}–{c['hi']:g} · {regime_line()}"
+                               f"{c['lo']:g}–{c['hi']:g} · {regime_line(st)}"
                                + (f" · слом {c['break']:g}" if c.get("break") else "") + "\nРешение за тобой.")
     for p in w.get("positions", []):
         t, s = p["ticker"], price(p["ticker"])
@@ -225,7 +415,8 @@ def run():
                 try:
                     news_queue.send(text)
                 except Exception:
-                    st["fired"].remove(key)          # не ушло — повторим на следующем круге
+                    if key in st["fired"]:
+                        st["fired"].remove(key)      # не ушло — повторим на следующем круге
                     raise
                 print(f"{now:%F %T} {key}", flush=True)
         except Exception as e:  # битый файл, сеть — следующий круг; health видит пульс

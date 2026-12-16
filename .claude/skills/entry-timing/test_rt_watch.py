@@ -3,6 +3,7 @@ import json
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -74,6 +75,115 @@ class Signals(unittest.TestCase):
              "stop": 97, "tps": [104], "set": "2026-01-05T14:35+00:00"}
         self.assertGreater(rw.option_pnl(p, 104, NOW), 0)
         self.assertLess(rw.option_pnl(p, 97, NOW), 0)
+
+
+RULES = {"S&P 500": ("🟢 выше 7,516 (макс. 16.11) · 🔴 ниже 7,286 (мин. 18.11)", 7515.6, 7014),
+         "NDX": ("🟢 выше 200д · 🔴 ниже 26,581 (мин. 17.11)", 28206.6, 26144),
+         "VIX": ("🟢 ниже 20 · 🔴 выше 28", 20, 23.4),
+         "Кривая VIX 9д/3м": ("🟢 ниже 0.95 (норма) · 🔴 выше 1.10 (паника)", 0.95, 1.008),
+         "HYG · кредит": ("🟢 выше 50д · 🔴 ниже 20д-минимума 75.75", 76.38, 76.1),
+         "Доллар DXY": ("🟢 ниже 50д · 🔴 выше 20д-максимума 105.96", 103.13, 105.987),
+         "10-летние UST": ("🟢 ниже 4.90% · 🔴 выше 5.15%", 4.9, 4.869),
+         "BIZD · частный кредит": ("🟢 выше 50д · 🔴 ниже 20д-минимума 11.70", 12.19, 11.92),
+         "GLD · делевередж": ("🟢 выше 20д · 🔴 ниже 20д-минимума 313.96", 337.85, 337.7)}
+STATUS = {"S&P 500": "off", "NDX": "off", "VIX": "wait", "Кривая VIX 9д/3м": "wait", "HYG · кредит": "wait",
+          "Доллар DXY": "off", "10-летние UST": "on", "BIZD · частный кредит": "wait", "GLD · делевередж": "wait"}
+ROWS = [{"track": "Финусловия", "name": n, "rule": r, "green_at": g, "value": v, "status": STATUS[n], "regime": "RISK-OFF"}
+        for n, (r, g, v) in RULES.items()]
+
+
+class LiveRegime(unittest.TestCase):
+    def test_lamp_rules_parse_red_thresholds(self):
+        got = {r["name"]: rw.lamp_rule(r)[3] for r in ROWS}
+        self.assertEqual((got["S&P 500"], got["NDX"], got["VIX"], got["HYG · кредит"], got["Доллар DXY"], got["10-летние UST"]),
+                         (7286.0, 26581.0, 28.0, 75.75, 105.96, 5.15))
+        self.assertEqual(rw.classify(105.987, rw.lamp_rule(ROWS[5])), "off")
+
+    def test_dxy_flip_needs_band_and_hold_then_regime_message(self):
+        """15.12: DXY 105.99 → 105.88 при пороге 105.96 — в полосе дребезга, режим не меняется."""
+        st, t0 = {}, NOW.timestamp()
+        q = lambda dxy, t: {"DX-Y.NYB": {"price": dxy, "t": t}}
+        at = lambda sec: datetime.fromtimestamp(t0 + sec, timezone.utc)
+        self.assertIsNone(rw.live_regime(ROWS, q(105.99, t0), st, at(0)))
+        self.assertEqual(st["live"]["regime"], "RISK-OFF")
+        self.assertIsNone(rw.live_regime(ROWS, q(105.877, t0 + 10), st, at(10)))      # у порога — не решаем
+        self.assertIsNone(rw.live_regime(ROWS, q(105.80, t0 + 20), st, at(20)))       # кандидат, ждём 3 мин
+        self.assertIsNone(rw.live_regime(ROWS, q(105.79, t0 + 120), st, at(120)))
+        msg = rw.live_regime(ROWS, q(105.78, t0 + 210), st, at(210))
+        self.assertIn("Финусловия live: RISK-OFF → НЕЙТРАЛЬ", msg)
+        self.assertIn("Доллар DXY 105.78 off→wait", msg)
+        self.assertIn("светофор: RISK-OFF", msg)
+        self.assertEqual(rw.regime_line(st), "Финусловия live НЕЙТРАЛЬ")
+
+    def test_back_inside_band_cancels_candidate(self):
+        st, t0 = {}, NOW.timestamp()
+        at = lambda sec: datetime.fromtimestamp(t0 + sec, timezone.utc)
+        rw.live_regime(ROWS, {"DX-Y.NYB": {"price": 105.99, "t": t0}}, st, at(0))
+        rw.live_regime(ROWS, {"DX-Y.NYB": {"price": 105.80, "t": t0 + 10}}, st, at(10))
+        rw.live_regime(ROWS, {"DX-Y.NYB": {"price": 106.10, "t": t0 + 100}}, st, at(100))   # вернулся в красное
+        self.assertIsNone(rw.live_regime(ROWS, {"DX-Y.NYB": {"price": 105.80, "t": t0 + 200}}, st, at(200)))
+
+
+class DayCard(unittest.TestCase):
+    def setUp(self):
+        d = Path(tempfile.mkdtemp())
+        self.lv = d / "levels.json"
+        self.p = unittest.mock.patch.object(rw, "LEVELS", self.lv)
+        self.p.start()
+        self.addCleanup(self.p.stop)
+
+    def levels(self, *lv):
+        self.lv.write_text(json.dumps({"levels": [dict(ticker="XYZ", **x) for x in lv]}))
+
+    def test_card_from_day_method(self):
+        self.levels()
+        c, msg = rw.day_card("XYZ", NOW, 101.0, (100.0, 4.0, 0.5, 0.6, []))
+        self.assertEqual((c["lo"], c["hi"], c["tps"], c["break"], c["open_card"]), (96.0, 98.0, [101.0, 104.0], 95.0, False))
+        self.assertIn("лой дня ≈96.00, хай ≈104.00", msg)
+        self.assertIn("(метод дня)", msg)
+        self.assertIn("пересчитаю в 09:35", msg)
+
+    def test_card_uses_guard_zone_and_cancel(self):
+        """Уровни сторожа: ретест (trigger ниже), отмена ложного пробоя, продолжение, дальний слом."""
+        self.levels({"id": "retest", "kind": "trigger", "side": "below", "price": 100.0},
+                    {"id": "failbo", "kind": "invalidation", "side": "below", "price": 98.9},
+                    {"id": "fail2", "kind": "invalidation", "side": "below", "price": 91.0},
+                    {"id": "break", "kind": "trigger", "side": "above", "price": 105.7})
+        c, msg = rw.day_card("XYZ", NOW, 100.3, (100.0, 3.2, None, 0.7, []))
+        self.assertEqual((c["lo"], c["hi"], c["break"], c["cancel"], c["cont"]), (98.9, 100.0, 98.1, 98.9, 105.7))
+        self.assertIn("сторож retest", msg)
+        self.assertIn("отмена 98.9 (failbo), продолжение 105.7 (break)", msg)
+
+    def test_cancel_above_zone_refuses(self):
+        self.levels({"id": "fb", "kind": "invalidation", "side": "below", "price": 98.5})
+        c, msg = rw.day_card("XYZ", NOW, 101.0, (100.0, 4.0, None, 0.6, []))
+        self.assertIsNone(c)
+        self.assertIn("уровень отмены fb 98.5", msg)
+
+    def test_after_close_card_targets_next_session(self):
+        fri_eve = datetime(2026, 1, 9, 22, 0, tzinfo=timezone.utc)            # пятница 17:00 ET
+        self.assertEqual(str(rw.session_day(fri_eve.astimezone(rw.ET))), "2026-01-12")
+        self.assertEqual(str(rw.session_day(NOW.astimezone(rw.ET))), "2026-01-05")
+
+    def test_command_and_cap(self):
+        w = Path(tempfile.mkdtemp()) / "w.json"
+        card = lambda t, now, spot: ({"ticker": t, "lo": 1, "hi": 2, "method": "day"}, f"👀 Присмотр {t}")
+        with unittest.mock.patch.object(rw, "day_card", card):
+            for i in range(10):
+                self.assertEqual(rw.handle(f"смотрю T{i}", NOW, {}, w)[0], f"👀 Присмотр T{i}")
+            self.assertTrue(rw.handle("смотрю ZZZ", NOW, {}, w)[0].startswith("✗ присмотр ограничен 10"))
+            self.assertEqual(rw.handle("смотрю T3", NOW, {}, w)[0], "👀 Присмотр T3")          # обновить свою — можно
+
+    def test_recompute_on_open_once(self):
+        w = Path(tempfile.mkdtemp()) / "w.json"
+        w.write_text(json.dumps({"positions": [], "candidates": [{"ticker": "XYZ", "method": "day", "card_day": "2026-01-05",
+                                                                   "open_card": False}]}))
+        card = lambda t, now, spot: ({"ticker": t, "method": "day", "card_day": "2026-01-05", "open_card": True}, "👀 карта")
+        open_ = datetime(2026, 1, 5, 14, 36, tzinfo=timezone.utc)                     # 09:36 ET
+        with unittest.mock.patch.object(rw, "day_card", card):
+            self.assertEqual(rw.recompute_cards(datetime(2026, 1, 5, 14, 20, tzinfo=timezone.utc), w), [])
+            self.assertEqual(rw.recompute_cards(open_, w), ["🔁 👀 карта"])
+            self.assertEqual(rw.recompute_cards(open_, w), [])
 
 
 if __name__ == "__main__":
