@@ -58,6 +58,17 @@ class Health(unittest.TestCase):
         names = [n for n, _ in health.checks(SESSION, offsets)]
         self.assertEqual(names, ["светофор", "Сводка", "ошибки a"])
 
+    def test_mvp_log_silent_outside_session_is_ok_stale_in_session_fails(self):
+        # Ретро 17.12: движок пишет в лог только карточку слота (раз в 30 мин, в сессию) — утром и после закрытия молчит
+        self.healthy()
+        self.touch("log/engine", at=SESSION - timedelta(hours=15))
+        morning = datetime(2026, 12, 15, 12, 9, tzinfo=timezone.utc)    # 07:09 ET
+        self.assertNotIn("движок MVP", [n for n, _ in health.checks(morning, {})])
+        self.touch("log/engine", at=SESSION - timedelta(minutes=35))    # слот пропущен один раз — ещё норма
+        self.assertNotIn("движок MVP", [n for n, _ in health.checks(SESSION, {})])
+        self.touch("log/engine", at=SESSION - timedelta(minutes=45))
+        self.assertIn("движок MVP", [n for n, _ in health.checks(SESSION, {})])
+
     def test_weekend_silent(self):
         self.assertEqual(health.checks(datetime(2026, 12, 19, 17, tzinfo=timezone.utc), {}), [])
 

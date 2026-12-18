@@ -490,6 +490,20 @@ class Hysteresis(unittest.TestCase):
         prev, pend, flips = mr.confirm_lights({"SOX": "on"}, {}, {"SOX": "off", "NEW": "on"}, 1)
         self.assertEqual((prev, pend, flips), ({"SOX": "off", "NEW": "on"}, {}, [("SOX", "on", "off")]))
 
+    def test_counters_follow_confirmed_lamps_not_raw(self):
+        """Ретро 17.12: «признаков конца 2/3» в 10:07, строка смены RSP/SPY — только в 10:37. Счётчик ждёт подтверждения."""
+        base = {"SMH сильнее SPY (10 дн.)": "on", "ANT против IPO": "off", "Ф1 пик паники (ранний)": "off",
+                "Ф1 конец · кривая VIX < 1.0": "on", "Ф1 конец · GLD перестал падать": "on",
+                "Ф1 конец · RSP и SPY растут вместе (3 дн.)": "off"}
+        raw = dict(base, **{"Ф1 конец · RSP и SPY растут вместе (3 дн.)": "on"})
+        prev, pend, flips = mr.confirm_lights(base, {}, raw, 2)      # 1-й прогон с новым цветом
+        self.assertEqual(flips, [])
+        self.assertIn("признаков конца 2/3", mr.hyp_line(prev))
+        prev, pend, flips = mr.confirm_lights(prev, pend, raw, 2)    # 2-й — смена и счётчик вместе
+        self.assertEqual(len(flips), 1)
+        self.assertIn("Фаза 1 закончилась → ждём Ф2 3/3", mr.hyp_line(prev))
+        self.assertIn("капекс держится 1/2", mr.hyp_line(prev))
+
 
 if __name__ == "__main__":
     unittest.main()

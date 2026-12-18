@@ -108,8 +108,8 @@ def checks(now, offsets):
         a = last_regime(now)
         out.append(("светофор", "нет history.jsonl" if a is None else f"последний прогон {a:.0f} мин назад (норма ≤40)")
                    if a is None or a > 40 else None)
-    if "07:05" <= hm <= "17:55":
-        out.append(stale("движок MVP", LOGS[3], now, 10))
+    if "09:45" <= hm <= "16:50":   # движок пишет в лог карточку слота раз в 30 мин; вне сессии молчит (Ретро 17.12)
+        out.append(stale("движок MVP", LOGS[3], now, 40))
     if "10:00" <= hm <= "16:55":   # Пульс: слот каждые 30 мин, досылка через 20 — тишина >40 мин значит, не ушло ничего
         deliv = [json.loads(x) for x in DELIVERIES.read_text().splitlines() if x.strip()] if DELIVERIES.exists() else []
         last = max((datetime.fromisoformat(r["ts"]) for r in deliv if r["how"] == "server" or r.get("outbox")), default=None)

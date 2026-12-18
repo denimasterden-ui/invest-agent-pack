@@ -106,6 +106,19 @@ def confirm_lights(prev, pending, cur, n=None):
     return out, wait, flips
 
 
+def hyp_line(by):
+    """Строка гипотезы со счётчиками по цветам ламп {имя: on/wait/off}. Подаются подтверждённые цвета
+    (confirm_lights) — иначе счётчик опережает строку смены лампы на прогон (Ретро 17.12, roadmap 2.2б)."""
+    n_on = lambda pfx, st="on": sum(s == st for k, s in by.items() if k.startswith(pfx))
+    capex = (by["SMH сильнее SPY (10 дн.)"] == "on") + (by["ANT против IPO"] == "on")
+    p1 = n_on("Ф1 конец")
+    return (f"{'Фаза 1 закончилась → ждём Ф2' if p1 == 3 else 'Фаза 1 (делевередж), признаков конца'} {p1}/3"
+            f", пик паники {'ДА' if by['Ф1 пик паники (ранний)'] == 'on' else 'нет'}"
+            f" · Ф2: путь 2000 {n_on('Ф2·2000')}/2, капекс держится {capex}/2 (SMH>SPY, ANT>IPO; гайды — вручную),"
+            f" 2007 растяжек сработало {n_on('Ф2·2007', 'off')}/{sum(k.startswith('Ф2·2007') for k in by)}"
+            f" · гайды: держат {n_on('Ф2·гайд')}, режут {n_on('Ф2·гайд', 'off')}, ждём {n_on('Ф2·гайд', 'wait')}")
+
+
 def lamp(track, name, value, fmt, green_dir, green_at, red_if, rule):
     """green_dir: 'above' — зелёный выше green_at, 'below' — ниже."""
     green = value > green_at if green_dir == "above" else value < green_at
@@ -386,15 +399,10 @@ def main():
         for r in rows:
             if "кривая" in r["name"].lower() or "пик паники" in r["name"]:
                 r["shown"] += f" ⏸ VIX9D/3M устарели — по {d['^VIX9D'].index[-1]:%d.%m}"
-    by = {r["name"]: r["status"] for r in rows}
-    n_on = lambda pfx, st="on": sum(s == st for k, s in by.items() if k.startswith(pfx))
-    capex = (by["SMH сильнее SPY (10 дн.)"] == "on") + (by["ANT против IPO"] == "on")
-    p1 = n_on("Ф1 конец")
-    hyp = (f"{'Фаза 1 закончилась → ждём Ф2' if p1 == 3 else 'Фаза 1 (делевередж), признаков конца'} {p1}/3"
-           f", пик паники {'ДА' if by['Ф1 пик паники (ранний)'] == 'on' else 'нет'}"
-           f" · Ф2: путь 2000 {n_on('Ф2·2000')}/2, капекс держится {capex}/2 (SMH>SPY, ANT>IPO; гайды — вручную),"
-           f" 2007 растяжек сработало {n_on('Ф2·2007', 'off')}/{sum(k.startswith('Ф2·2007') for k in by)}"
-           f" · гайды: держат {n_on('Ф2·гайд')}, режут {n_on('Ф2·гайд', 'off')}, ждём {n_on('Ф2·гайд', 'wait')}")
+    prev = json.loads(STATE.read_text()) if STATE.exists() else {}
+    lights, pending, flips = confirm_lights(prev.get("lights", {}), prev.get("pending", {}),
+                                            {r["name"]: r["status"] for r in rows})
+    hyp = hyp_line(lights)   # счётчики — из подтверждённых цветов, как строки смен (Ретро 17.12)
 
     def regime(track):
         rs = [r for r in rows if r["track"] == track]
@@ -424,7 +432,6 @@ def main():
             print(f"  {icon[r['status']]} {r['name']}: {r['shown']}")
 
     changed = []
-    prev = json.loads(STATE.read_text()) if STATE.exists() else {}
     warned = set(prev.get("warned", []))
     for ds, label in EVENTS:
         days = (date.fromisoformat(ds) - now_et.date()).days
@@ -434,13 +441,11 @@ def main():
             if hit and key not in warned:
                 changed.append(f"событие {'СЕГОДНЯ' if days == 0 else f'через {days} дн.'} — {label}")
                 warned.add(key)
-    lights = {r["name"]: r["status"] for r in rows}
     for track, reg in regimes.items():
         if prev.get("regimes", {}).get(track) not in (None, reg):
             changed.append(f"{track} {prev['regimes'][track]} → {reg}")
     if prev.get("entry") not in (None, entry):
         changed.append(f"{ENTRY} {prev['entry']} → {entry}")
-    lights, pending, flips = confirm_lights(prev.get("lights", {}), prev.get("pending", {}), lights)
     changed += [f"{name} {icon.get(old, old)} → {icon[st]}" for name, old, st in flips]
     for c in changed:
         print(f"CHANGED: {c}")
