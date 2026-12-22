@@ -4,7 +4,8 @@
   python feedback.py new         # JSON: ещё не разобранные (Пульс/Ретро разбирают и помечают)
   python feedback.py done --ids 12,13
 
-Строгие команды охраны («смотрю…», «взял…», «закрыл…», «снять…», «охрана») разбирает rt_watch.handle сразу:
+Строгие команды охраны («смотрю…», «взял…», «закрыл…», «снять…», «охрана») разбирает rt_watch.handle сразу,
+«что изменилось [за N дней | за неделю]» — dynamics.ask:
 ответ — в чат, сделка — в TRADES_FILE; в журнал обратной связи они идут уже разобранными.
 Берутся только сообщения из TG_CHAT_ID (личный чат с ботом). Вебхук у бота не должен быть включён —
 иначе getUpdates не работает. Разбор (сделка, оценка Пульса, идея) — суждение Claude, здесь только транспорт.
@@ -75,10 +76,12 @@ def main(argv):
         ups = api("getUpdates", offset=off, timeout=0)
         got = keep(ups, os.environ["TG_CHAT_ID"])
         FEEDBACK.parent.mkdir(parents=True, exist_ok=True)
+        import dynamics
         import rt_watch
         free, cmds = [], []
         for g in got:
-            res = rt_watch.handle(g["text"])
+            ans = dynamics.ask(g["text"])
+            res = (ans, None) if ans else rt_watch.handle(g["text"])
             if res is None:
                 free.append(g)
                 continue

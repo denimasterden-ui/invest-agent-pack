@@ -371,7 +371,7 @@ def main():
     STATE.write_text(json.dumps(r["state"], ensure_ascii=False))
     with JOURNAL.open("a") as f:
         f.write(json.dumps({"ts": r["state"]["ts"], "budget": r["budget"], "commands": r["commands"], "changes": r["changes"],
-                            "hyps": {i: {k: h[k] for k in ("status", "stage", "k", "n", "prob")} for i, h in r["hyps"].items()},
+                            "hyps": {i: {k: h[k] for k in ("status", "stage", "k", "n", "prob", "yes")} for i, h in r["hyps"].items()},
                             "leaders": r["leaders"]}, ensure_ascii=False) + "\n")
     outbox = os.environ.get("TG_OUTBOX")
     if outbox:
