@@ -7,7 +7,8 @@ NOW=$(TZ=America/New_York date +%u%H%M)
 DOW=${NOW:0:1}; HM=$((10#${NOW:1}))
 if [ "$DOW" -gt 5 ] || [ "$HM" -lt 930 ] || [ "$HM" -gt 1800 ]; then echo "рынок закрыт"; exit 0; fi
 
-scp -q -i ~/.ssh/id_ed25519_backup root@157.22.150.88:/opt/invest-regime/regime.json /tmp/invest-regime.json
+SERVER=${INVEST_SERVER:-$(cat ~/.config/invest-agent/server)}   # user@host пульта — вне репо
+scp -q -i ~/.ssh/id_ed25519_backup "$SERVER":/opt/invest-regime/regime.json /tmp/invest-regime.json
 curl -sf -m 30 https://ai.sinizzais.ru/regime/mcp \
   -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" -H "MCP-Protocol-Version: 2025-06-18" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"regime_schedule","arguments":{}}}' \
