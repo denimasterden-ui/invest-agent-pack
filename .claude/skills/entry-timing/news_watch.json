@@ -86,6 +86,8 @@
     "Хуанг/Конгресс": [
       "Huang Congress testimony OR hearing"
     ],
+    "OpenAI": ["\"OpenAI\" revenue OR funding OR advertising"],
+    "Muse": ["\"Meta\" Muse agent"],
     "Капекс ИИ": [
       "\"AI capex\" OR \"data center\" spending"
     ],
