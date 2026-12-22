@@ -505,5 +505,31 @@ class Hysteresis(unittest.TestCase):
         self.assertIn("капекс держится 1/2", mr.hyp_line(prev))
 
 
+class CountMoves(unittest.TestCase):
+    """Ретро 21.12: ИИ-трек 8→9 в 16:37 без объяснения — счёт сдвинула SOX, смена ещё не подтверждена."""
+    def rows(self, **st):
+        return [{"track": mr.AI, "name": n, "status": s} for n, s in st.items()]
+
+    def test_names_lamp_behind_count(self):
+        self.assertEqual(mr.count_moves(self.rows(SOX="on", NVDA="on"), {"SOX": "wait", "NVDA": "on"}, {"SOX": ["on", 1]}, mr.AI),
+                         "ИИ-трек 1→2: SOX 🟢 (ещё не подтверждена)")
+
+    def test_same_count_or_first_run_silent(self):
+        self.assertIsNone(mr.count_moves(self.rows(SOX="on"), {"SOX": "on"}, {}, mr.AI))
+        self.assertIsNone(mr.count_moves(self.rows(SOX="on"), None, {}, mr.AI))
+
+
+class HygDividend(Base):
+    def test_year_low_shifts_by_dividend_after_set_date(self):
+        name = "Ф2·2007 · HYG над годовым минимумом"
+        plain = ohlc(series(75.3))
+        paid = plain.copy()
+        paid["Dividends"] = 0.0
+        paid.iloc[-1, paid.columns.get_loc("Dividends")] = 0.421
+        with mock.patch.object(mr, "HYG_LOW_SET", "2000-01-01"):
+            self.assertEqual(self.run_regime({"HYG": plain})[0][name], "off")    # 75.3 < 75.5
+            self.assertEqual(self.run_regime({"HYG": paid})[0][name], "wait")    # уровень стал 75.08
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -241,6 +241,31 @@ class TestStages(unittest.TestCase):
         self.assertEqual(go(r=self.rs(), m=m)["hyps"]["K"]["stage"], "ранние признаки")
 
 
+class TestDividendAndExpiry(unittest.TestCase):
+    """Ретро 21.12: HYG −$0.421 дивиденда 18.12 — уровень, вписанный раньше, сдвигается; истёкший маршрут уходит."""
+    def ctx(self, last, div_day="2026-12-11"):
+        d = px(last)
+        d["Dividends"] = 0.0
+        d.loc[d.index.strftime("%Y-%m-%d") == div_day, "Dividends"] = 0.421
+        return hq.Ctx([], {"HYG": d}, True, {})
+
+    def test_level_set_before_exdiv_shifts(self):
+        c = {"ticker": "HYG", "op": "<", "value": 75.75, "set": "2026-12-10", "label": "HYG < 75.75"}
+        self.assertEqual(self.ctx(75.5).ok(c), (False, "HYG < 75.75 (с дивидендом 75.33)"))
+        self.assertTrue(self.ctx(75.3).ok(c)[0])
+
+    def test_level_set_on_or_after_exdiv_stays(self):
+        c = {"ticker": "HYG", "op": "<", "value": 75.75, "set": "2026-12-11", "label": "HYG < 75.75"}
+        self.assertEqual(self.ctx(75.5).ok(c), (True, "HYG < 75.75"))
+
+    def test_expired_hypotheses_leave_board(self):
+        on_last_day = go(now=datetime(2026, 12, 18, 16, 40, tzinfo=ET))
+        self.assertIn("A", on_last_day["hyps"])
+        after = go(now=datetime(2026, 12, 21, 16, 40, tzinfo=ET))
+        self.assertEqual(set(after["hyps"]), {"2018", "R", "P", "K"})
+        self.assertEqual(list(after["leaders"]), ["Маршрут 18.12–09.01"])
+
+
 class TestGuardPositions(unittest.TestCase):
     def test_guard_positions_mapped_to_basket_strategy(self):
         d = Path(tempfile.mkdtemp())

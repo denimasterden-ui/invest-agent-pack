@@ -101,7 +101,7 @@ def checks(now, offsets):
         return []
     hm, day = et.strftime("%H:%M"), et.date()
     out = [stale("новости", NEWS / "stories.json", now, 70), stale("табло", HERE / "board.json", now, 70)]
-    drift = board_drift()
+    drift = [] if "09:30" <= hm < "10:00" else board_drift()   # открытие: табло на 6 мин старше TV, бумаги уходят на 2% (21.12)
     if len(drift) >= 5:
         out.append(("цены табло", f"{len(drift)} бумаг расходятся с TV >2% ({', '.join(drift[:4])}…) — протухшее закрытие Yahoo?"))
     if "09:45" <= hm <= "16:50":

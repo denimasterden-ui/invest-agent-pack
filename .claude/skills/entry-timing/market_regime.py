@@ -60,7 +60,7 @@ FIN, AI, HYP = "Финусловия", "ИИ-трек", "Гипотеза"
 # Гипотеза 20.11.2026 «двухфазный разбор капекса»: Ф1 — принудительный делевередж переполненных
 # трейдов (ИИ + золото) до ~середины декабря, кончается отскоком лидеров; Ф2 (янв–апр 2027) решают
 # капекс-гайды гиперскейлеров на 2027: путь 2000 (ротация в стоимость) / капекс держится / 2007 (кредит).
-HYG_YEAR_LOW = 75.5   # годовой минимум HYG — растяжка ветки 2007
+HYG_YEAR_LOW, HYG_LOW_SET = 75.5, "2026-12-17"   # годовой минимум HYG — растяжка ветки 2007; дивиденды после даты вычитаются
 # Капекс-гайды и новости компаний — ведутся вручную после отчётов (фундаментальная половина ветки «капекс держится»).
 # status: hold = держат/растят (🟢), cut = режут (🔴), иначе ждём (🟡). Цвет — только по официальным цифрам/гайдам,
 # новости до отчёта меняют лишь подпись (тон + / − / 0). При правке — scp на сервер рядом со скриптом.
@@ -104,6 +104,21 @@ def confirm_lights(prev, pending, cur, n=None):
         else:
             out[name], wait[name] = old, [st, k]
     return out, wait, flips
+
+
+def count_moves(rows, prev_raw, pending, track):
+    """Счёт трека сменился — какие лампы его сдвинули: «ИИ-трек 8→9: SOX 🟢 (ещё не подтверждена)» (Ретро 21.12).
+    prev_raw — цвета прошлого прогона без гистерезиса; нет их или счёт прежний — None."""
+    rs = [r for r in rows if r["track"] == track]
+    if not prev_raw or any(r["name"] not in prev_raw for r in rs):
+        return None
+    was, now = sum(prev_raw[r["name"]] == "on" for r in rs), sum(r["status"] == "on" for r in rs)
+    if was == now:
+        return None
+    icon = {"off": "🔴", "wait": "🟡", "on": "🟢"}
+    moved = [f"{r['name']} {icon[r['status']]}" + (" (ещё не подтверждена)" if r["name"] in pending else "")
+             for r in rs if (prev_raw[r["name"]] == "on") != (r["status"] == "on")]
+    return f"{track} {was}→{now}: {', '.join(moved)}"
 
 
 def hyp_line(by):
@@ -248,6 +263,8 @@ def main():
     ma = lambda t, n: float(d[t].Close.rolling(n).mean().iloc[-1])
     lo20 = lambda t: float(d[t].Low.iloc[-21:-1].min())   # минимум 20 дней без сегодня
     hi20 = lambda t: float(d[t].High.iloc[-21:-1].max())
+    div = d["HYG"].get("Dividends")   # 18.12: −$0.421 дивиденда опустили цену без движения рынка (Ретро 21.12)
+    hyg_low = HYG_YEAR_LOW - (0 if div is None else float(div[div.index.strftime("%Y-%m-%d") > HYG_LOW_SET].sum()))
     r10 = lambda t: last[t] / float(d[t].Close.iloc[-11]) - 1
     L = LEVELS
 
@@ -342,8 +359,8 @@ def main():
               "🟢 равные веса обгоняют (ротация) >1 п.п. · 🔴 лидеры снова ведут"),
         check("Ф2·2000 · стоимость IWD сильнее роста IWF (10 дн.)", iwd, f"{iwd:+.1f} п.п.", iwd > 1, iwd < -1,
               "🟢 стоимость обгоняет >1 п.п. · 🔴 рост обгоняет"),
-        check("Ф2·2007 · HYG над годовым минимумом", last["HYG"], f"{last['HYG']:.2f}", last["HYG"] > HYG_YEAR_LOW + 0.5,
-              last["HYG"] < HYG_YEAR_LOW, f"🟢 выше {HYG_YEAR_LOW + 0.5} · 🔴 ниже {HYG_YEAR_LOW} — кредитный хвост"),
+        check("Ф2·2007 · HYG над годовым минимумом", last["HYG"], f"{last['HYG']:.2f}", last["HYG"] > hyg_low + 0.5,
+              last["HYG"] < hyg_low, f"🟢 выше {hyg_low + 0.5:.2f} · 🔴 ниже {hyg_low:.2f} — кредитный хвост"),
         check("Ф2·2007 · BIZD/KRE просадка от 60д-макс.", bk, f"{bk:.1f}%", bk > -5, bk < -10,
               "🟢 мельче −5% · 🔴 глубже −10% — частный кредит/банки ломаются"),
         check("Ф2·2007 · кредит стройки (ORCL/CRWV/APLD/OWL)", float(bc.iloc[-1]),
@@ -451,9 +468,13 @@ def main():
         print(f"CHANGED: {c}")
     STATE.parent.mkdir(parents=True, exist_ok=True)
     STATE.write_text(json.dumps({"regimes": regimes, "entry": entry, "lights": lights, "pending": pending, "warned": sorted(warned),
+                                 "raw": {r["name"]: r["status"] for r in rows},
                                  "ts": now_et.isoformat()}, ensure_ascii=False))
     counts = " | ".join(f"{t} {regimes[t]} {sum(r['status'] == 'on' for r in rows if r['track'] == t)}/"
                         f"{sum(r['track'] == t for r in rows)}" for t in (FIN, AI)) + f"\n{HYP}: {hyp}\n{rev_line}\n{entry_line}"
+    moves = [m for t in (FIN, AI) if (m := count_moves(rows, prev.get("raw"), pending, t))]
+    if moves:
+        counts += "\nСчёт: " + " · ".join(moves)
     with JOURNAL.open("a") as f:
         f.write(f"- {now_et:%Y-%m-%d %H:%M} ET | {counts}" + "".join(f"\n  - {c}" for c in changed) + "\n")
     with HISTORY.open("a") as f:

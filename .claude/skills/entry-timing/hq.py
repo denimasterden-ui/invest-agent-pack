@@ -68,6 +68,7 @@ class Ctx:
 
     def ok(self, c):
         """(выполнено, подпись). runs: N — держится N прогонов подряд (гистерезис)."""
+        label = c["label"] if "label" in c else None
         if "any" in c:
             raw = any(self.ok(x)[0] for x in c["any"])
         elif "fact" in c:
@@ -84,6 +85,12 @@ class Ctx:
         else:
             v = self.value(c)
             ref = c.get("value")
+            if "set" in c:   # уровень вписан в день set: дивиденды после него опускают цену без движения рынка
+                div = self.prices[c["ticker"]].get("Dividends")
+                paid = 0 if div is None else float(div[div.index.strftime("%Y-%m-%d") > c["set"]].sum())
+                if paid:
+                    ref = round(ref - paid, 2)
+                    label = f"{label} (с дивидендом {ref:.2f})"
             if "ref" in c:
                 t = c["ticker"]
                 ref = float(closes(self.prices[t], self.closed).rolling(int(c["ref"][2:])).mean().iloc[-1])
@@ -91,8 +98,8 @@ class Ctx:
         if c.get("runs", 1) > 1:
             n = self.streak.get(c["label"], 0) + 1 if raw else 0
             self.seen[c["label"]] = n
-            return n >= c["runs"], c["label"]
-        return raw, c["label"]
+            return n >= c["runs"], label
+        return raw, label
 
 
 def stage(h, ctx, reached):
@@ -148,7 +155,9 @@ def run(cfg, rows, prices, positions, state, now, closed):
     bud, why = budget(cfg["budget"], ctx)
     levels = cfg["budget"]["levels"]
     reached = state.get("reached", {})
-    hyps = {h["id"]: judge(h, ctx, reached.get(h["id"], [])) for h in cfg["hypotheses"]}
+    based = {s["basis"] for s in cfg["strategies"]}   # на гипотезу опирается стратегия — остаётся и после срока
+    hyps = {h["id"]: judge(h, ctx, reached.get(h["id"], [])) for h in cfg["hypotheses"]
+            if h["id"] in based or h.get("until", "9999") >= now.date().isoformat()}
     groups = {}
     for h in hyps.values():
         if h["group"] and h["status"] != "отменена":

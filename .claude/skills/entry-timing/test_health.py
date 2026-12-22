@@ -167,6 +167,8 @@ class Health(unittest.TestCase):
         self.touch("here/board.json", json.dumps({"tickers": [{"ticker": f"T{i}", "price": 90.0} for i in range(6)]}))
         (self.tmp / "log/b").write_text("ok\nHTTPError 503 feed AMZN\n")
         self.assertEqual(health.checks(SESSION, {"b": 10**6})[0][0], "цены табло")
+        opening = datetime(2026, 12, 15, 14, 39, tzinfo=timezone.utc)   # 09:39 ET: на открытии не сверяем (Ретро 21.12)
+        self.assertNotIn("цены табло", [n for n, _ in health.checks(opening, {})])
         st = {r["stage"]: r for r in health.status(SESSION)["stages"]}
         self.assertEqual(st["Табло"]["state"], "fail")
         self.assertEqual((st["Новости · детектор"]["state"], st["Охрана позиций (RT)"]["state"]), ("warn", "warn"))
