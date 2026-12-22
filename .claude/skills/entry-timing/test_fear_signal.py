@@ -43,7 +43,7 @@ class Run(unittest.TestCase):
         sent = []
         with mock.patch.multiple(f, QUOTES=d / "q.json", STATE=d / "s.json", JOURNAL=d / "j.jsonl", CACHE=d), \
                 mock.patch.object(f, "datetime", mock.Mock(now=lambda tz: now)), \
-                mock.patch.object(news_queue, "send", sent.append), mock.patch.object(news_queue, "load_env"):
+                mock.patch.object(news_queue, "send", lambda t, silent=False: sent.append(t)), mock.patch.object(news_queue, "load_env"):
             for _ in range(runs):
                 f.main([])
         return sent
@@ -51,7 +51,13 @@ class Run(unittest.TestCase):
     def test_one_message_a_day_in_window(self):
         got = self.go("2026-12-22T15:30", runs=3)
         self.assertEqual(len(got), 1)
-        self.assertIn("часть 1 из 4", got[0])
+        self.assertIn("ступень 1 из 4", got[0])
+
+    def test_only_deeper_steps_say_entry(self):
+        parts = [{"day": "2026-12-10", "spx": 7000, "scale": 40}, {"day": "2026-12-20", "spx": 6500, "scale": 30}]
+        now = datetime.fromisoformat("2026-12-22T15:30")
+        self.assertNotIn("вход", f.message(parts[:1], 1, 28.0, 7000, now).lower())
+        self.assertIn("Сигнал входа", f.message(parts, 2, 28.0, 6500, now))
 
     def test_silent_when_calm_or_outside_window_or_holiday(self):
         self.assertEqual([self.go("2026-12-22T15:30", vix=17.0), self.go("2026-12-22T15:20"), self.go("2026-12-25T15:30"),
