@@ -38,6 +38,8 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from market_days import at_close, is_open, next_open
+
 HERE = Path(__file__).resolve().parent
 ET = ZoneInfo("America/New_York")
 QUOTES = HERE / "quotes.json"
@@ -198,11 +200,7 @@ def thesis_levels(t):
 def session_day(et):
     """Сессия, под которую строим карточку: после 16:00 ET и в выходные — следующая."""
     d = et.date()
-    if et.weekday() > 4 or et.strftime("%H:%M") >= "16:00":
-        d = date.fromordinal(d.toordinal() + 1)
-        while d.weekday() > 4:
-            d = date.fromordinal(d.toordinal() + 1)
-    return d
+    return d if is_open(d) and et.strftime("%H:%M") < at_close("16:00", d) else next_open(d)
 
 
 def day_card(t, now, spot, inputs=None):
@@ -256,7 +254,7 @@ def recompute_cards(now=None, watch_path=None):
     """Пересчёт карточек метода дня на открытии (≥09:35 ET, раз в день). → тексты для TG."""
     now = now or datetime.now(timezone.utc)
     et, watch_path = now.astimezone(ET), watch_path or WATCH
-    if et.weekday() > 4 or not ("09:35" <= et.strftime("%H:%M") < "16:00"):
+    if not is_open(et.date()) or not ("09:35" <= et.strftime("%H:%M") < at_close("16:00", et.date())):
         return []
     w = load(watch_path, {"positions": [], "candidates": []})
     quotes = load(QUOTES, {"quotes": {}})["quotes"]
@@ -437,7 +435,7 @@ def regime_line(st=None):
 
 def vwap(st, t, q, et):
     """VWAP сессии по приросту дневного объёма TV (раз в 10 с) → (vwap или None, с какого времени считаем)."""
-    if not ("09:30" <= et.strftime("%H:%M") < "16:00") or q.get("volume") is None:
+    if not ("09:30" <= et.strftime("%H:%M") < at_close("16:00", et.date())) or q.get("volume") is None:
         v = st["vwap"].get(t)
         return (v["pv"] / v["v"], v["from"]) if v and v["v"] else (None, None)
     v = st["vwap"].setdefault(t, {"pv": 0.0, "v": 0.0, "last": None, "from": et.strftime("%H:%M")})
@@ -482,7 +480,7 @@ def top(p, s, sign, head, pl, st, et, fire):
     """Сигналы хая (для пута — лоя) по позиции: у ожидаемого экстремума дня; «хай вероятен» — в плюсе, была над
     VWAP и ушла под него, плюс ход дня выбран (used ≥ 1) или Финусловия live против позиции."""
     t = p["ticker"]
-    if not ("09:30" <= et.strftime("%H:%M") < "16:00"):
+    if not ("09:30" <= et.strftime("%H:%M") < at_close("16:00", et.date())):
         return
     r = p.get("ref") if (p.get("ref") or {}).get("day") == et.date().isoformat() else None
     lo, hi = st["rng"].get(t, [s, s])
@@ -527,7 +525,7 @@ def evaluate(w, quotes, st, now):
         msg = live_regime(load(REGIME, {"rows": []})["rows"], quotes, st, now)
     except (KeyError, ValueError, IndexError):
         msg = None
-    if msg and et.weekday() < 5 and "09:25" <= et.strftime("%H:%M") <= "16:05":
+    if msg and is_open(et.date()) and "09:25" <= et.strftime("%H:%M") <= at_close("16:05", et.date()):
         out.append((f"live:{now.timestamp():.0f}", msg))
         if was == "RISK-OFF" and st["live"]["regime"] != "RISK-OFF":
             st["window"] = now.timestamp()
@@ -536,7 +534,7 @@ def evaluate(w, quotes, st, now):
         mmsg = mvp_change(st, now)
     except (OSError, KeyError, ValueError, TypeError):
         mmsg = None
-    if mmsg and et.weekday() < 5 and "09:25" <= et.strftime("%H:%M") <= "16:05":
+    if mmsg and is_open(et.date()) and "09:25" <= et.strftime("%H:%M") <= at_close("16:05", et.date()):
         out.append((f"mvp:{now.timestamp():.0f}", mmsg))
 
     def fire(key, text):
@@ -584,8 +582,8 @@ def evaluate(w, quotes, st, now):
                 fire(f"{t}:tp{i}", f"🎯 {head}: тейк {i} {tp:g} · {s:g}{pl()}"
                                    + (f"\nСтоп в безубыток ({p['spot']:g})? Это решение — командой взял с новым стопом." if i == 1 else ""))
         top(p, s, sign, head, pl, st, et, fire)
-        if p.get("no_carry") and et.strftime("%H:%M") >= "15:30" and et.strftime("%H:%M") < "16:00":
-            fire(f"{t}:carry", f"⏰ {head}: 15:30 — решение по переносу (ты не переносишь) · {s:g}{pl()}")
+        if p.get("no_carry") and at_close("15:30", et.date()) <= et.strftime("%H:%M") < at_close("16:00", et.date()):
+            fire(f"{t}:carry", f"⏰ {head}: {at_close("15:30", et.date())} — решение по переносу (ты не переносишь) · {s:g}{pl()}")
     st.pop("_q", None)
     return out
 

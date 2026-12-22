@@ -19,6 +19,8 @@ import sys
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
+from market_days import at_close, is_open
+
 ET = ZoneInfo("America/New_York")
 
 
@@ -73,7 +75,7 @@ def hv_ex_gap(closes):
 def fetch(ticker, now):
     prev_close, move, iv, hv20, bars = inputs(ticker, now)
     out = profile(bars, prev_close, move, iv, hv20, now)
-    out["stale_iv"] = not ("09:30" <= now.strftime("%H:%M") < "16:00" and now.weekday() < 5)
+    out["stale_iv"] = not (is_open(now.date()) and "09:30" <= now.strftime("%H:%M") < at_close("16:00", now.date()))
     return out
 
 

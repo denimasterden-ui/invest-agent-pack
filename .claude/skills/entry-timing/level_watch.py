@@ -22,6 +22,8 @@ from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from market_days import at_close
+
 HERE = Path(__file__).parent
 # Уровни с позициями — личные данные, вне репо пака. На сервере — путь через LEVELS_FILE.
 LEVELS = Path(os.environ.get("LEVELS_FILE", Path.home() / ".cache" / "invest-regime" / "levels.json"))
@@ -39,7 +41,7 @@ def evaluate(levels, bars, now_et, fired):
     """bars: {ticker: DataFrame[High, Low, Close, Volume] по дням}. Возвращает [(уровень, факт, ключ)].
     Ключ = id (уровень сожжён) или id@дата (пробой без объёма: молчит до следующего бара)."""
     hits = []
-    session_over = now_et.hour >= 16
+    session_over = now_et.strftime("%H:%M") >= at_close("16:00", now_et.date())
     for lv in levels:
         if lv["id"] in fired or lv["ticker"] not in bars:
             continue

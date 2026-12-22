@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 import yfinance as yf
 
+from market_days import at_close, is_open
 from tv_quotes import overlay as tv_overlay
 
 ET = ZoneInfo("America/New_York")
@@ -151,9 +152,9 @@ def check(name, value, shown, ok, bad, rule, track=HYP):
 
 
 def session_closed():
-    """Дневной бар окончательный: выходной или после 16:30 ET (VIX-индексы закрываются в 16:15 + задержка Yahoo)."""
+    """Дневной бар окончательный: биржа закрыта или после 16:30 ET (VIX-индексы закрываются в 16:15 + задержка Yahoo)."""
     now = datetime.now(ET)
-    return now.weekday() >= 5 or now.hour * 60 + now.minute >= 16 * 60 + 30
+    return not is_open(now.date()) or now.strftime("%H:%M") >= at_close("16:30", now.date())
 
 
 def capex_rows():

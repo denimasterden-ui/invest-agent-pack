@@ -5,6 +5,7 @@ cd /opt/invest-regime || exit 1
 [ -f .env ] && set -a && . ./.env && set +a
 dow=$(TZ=America/New_York date +%u); hm=$(TZ=America/New_York date +%H%M)
 (( dow > 5 )) && exit 0
+[ "$(venv/bin/python market_days.py)" = closed ] && exit 0
 case "$1" in
   collect) (( 10#$hm < 745 || 10#$hm > 1000 )) && exit 0 ;;
   fallback) ;;

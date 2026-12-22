@@ -8,6 +8,8 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from market_days import at_close, is_open, next_open
+
 ET, MSK, LOCAL = ZoneInfo("America/New_York"), ZoneInfo("Europe/Moscow"), timezone(timedelta(hours=7))
 CRON_MINUTES, CRON_HOURS_UTC = (7, 37), range(13, 22)   # crontab: 7,37 13-21 * * 1-5 (UTC)
 OPEN, CUTOFF = time(9, 30), time(16, 40)                  # regime_cron.sh пропускает всё вне этого окна
@@ -20,15 +22,14 @@ TV_QUOTES = Path("/opt/invest-regime/quotes.json")       # tv_quotes.py: пос�
 GRACE = timedelta(minutes=10)                             # прогон идёт до ~5 мин; позже — считаем, что не прошёл
 
 
+def cutoff(d):
+    return time.fromisoformat(at_close(f"{CUTOFF:%H:%M}", d))
+
+
 def session_day(now_et):
-    """Сегодняшняя сессия, пока не прошёл последний прогон; иначе следующий будний день."""
+    """Сегодняшняя сессия, пока не прошёл последний прогон; иначе следующий торговый день."""
     d = now_et.date()
-    if d.weekday() < 5 and now_et.time() <= (datetime.combine(d, CUTOFF) + GRACE).time():
-        return d
-    d += timedelta(days=1)
-    while d.weekday() >= 5:
-        d += timedelta(days=1)
-    return d
+    return d if is_open(d) and now_et.time() <= (datetime.combine(d, cutoff(d)) + GRACE).time() else next_open(d)
 
 
 def slots(day):
@@ -37,7 +38,7 @@ def slots(day):
     for h in CRON_HOURS_UTC:
         for m in CRON_MINUTES:
             t = datetime.combine(day, time(h, m), tzinfo=timezone.utc).astimezone(ET)
-            if OPEN <= t.time() <= CUTOFF:
+            if OPEN <= t.time() <= cutoff(day):
                 out.append(t)
     return out
 
@@ -47,7 +48,7 @@ def kind(t, first, last):
         return "первый после открытия"
     if t == last:
         return "фиксация дня: пик паники по закрытию"
-    if t.time() >= time(16, 0):
+    if f"{t:%H:%M}" >= at_close("16:00", t.date()):
         return "после закрытия (VIX-кривая ещё не финальная)"
     return "регулярный"
 

@@ -4,6 +4,9 @@
 dow=$(TZ=America/New_York date +%u); hm=$(TZ=America/New_York date +%H%M)
 (( dow > 5 || 10#$hm < 930 || 10#$hm > 1640 )) && exit 0
 cd /opt/invest-regime || exit 1
+close=$(venv/bin/python market_days.py)   # closed | 1300 | 1600 (праздники и короткие дни)
+[ "$close" = closed ] && exit 0
+(( 10#$hm > ${close:-1600} + 40 )) && exit 0
 [ -f .env ] && set -a && . ./.env && set +a
 # Отчёт слота и уровни — в ящик «Пульса» (Claude шлёт одним сообщением с новостями; не забрал за 20 мин —
 # досылает news_queue.py flush из crontab). Аварийный алерт ниже — напрямую.

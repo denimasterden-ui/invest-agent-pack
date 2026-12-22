@@ -15,6 +15,8 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from market_days import at_close, is_open
+
 ET = ZoneInfo("America/New_York")
 HERE = Path(__file__).parent
 REGIME = Path.home() / ".cache" / "invest-regime"
@@ -25,6 +27,7 @@ STATUS = REGIME / "status.json"
 DELIVERIES = NEWS / "deliveries.jsonl"
 RUNS = Path(os.environ.get("RUNS_FILE", "/opt/invest-runs/runs.jsonl"))          # Claude-раннер: итог каждого запуска
 POLL = Path(os.environ.get("FEEDBACK_FILE", NEWS / "feedback.jsonl")).with_suffix(".poll")   # пульс feedback.py poll
+CARDS = Path(os.environ.get("MVP_CARDS", "/opt/regime-engine/state/cards.jsonl"))   # карточки движка режима
 LOGS = [Path("/var/log") / n for n in ("invest-regime.log", "invest-news.log", "invest-premarket.log", "regime-engine.log")]
 
 
@@ -85,6 +88,27 @@ def board_drift():
             and abs(r["price"] / q[r["ticker"]]["price"] - 1) > 0.02]
 
 
+def blind_engine(day):
+    """Движок отвечает, но данных нет: Confidence < 70 в двух последних слотах дня подряд (21.12 — FRED 403, 12 слотов по 0)."""
+    if not CARDS.exists():
+        return None
+    with CARDS.open("rb") as fh:
+        fh.seek(max(0, CARDS.stat().st_size - 200000))
+        lines = fh.read().decode(errors="ignore").splitlines()
+    conf = {}
+    for x in lines:
+        try:
+            r = json.loads(x)
+        except ValueError:          # первая строка хвоста обрезана
+            continue
+        if r.get("kind") == "card" and r.get("key", "").startswith(f"slot:{day:%Y%m%d}"):
+            conf[r["key"]] = (r.get("mvp") or {}).get("confidence")
+    last = list(conf.values())[-2:]
+    if len(last) == 2 and all(c is None or c < 70 for c in last):
+        return ("движок MVP", f"считает без данных: Confidence {last[-1]} два слота подряд (норма ≥70) — FRED/Yahoo не отдают ряды?")
+    return None
+
+
 def tail_count(log, word, size=60000):
     """Сколько строк с word в хвосте лога (ошибки лент новостей не алерт, а предупреждение в статусе)."""
     if not log.exists():
@@ -97,20 +121,21 @@ def tail_count(log, word, size=60000):
 def checks(now, offsets):
     """Список (проверка, что не так) на момент now. offsets — позиции логов с прошлой проверки (меняется на месте)."""
     et = now.astimezone(ET)
-    if et.weekday() > 4:
-        return []
     hm, day = et.strftime("%H:%M"), et.date()
+    if not is_open(day):
+        return []
+    till = lambda x: at_close(x, day)          # короткий день: окна закрытия на 3 часа раньше
     out = [stale("новости", NEWS / "stories.json", now, 70), stale("табло", HERE / "board.json", now, 70)]
     drift = [] if "09:30" <= hm < "10:00" else board_drift()   # открытие: табло на 6 мин старше TV, бумаги уходят на 2% (21.12)
     if len(drift) >= 5:
         out.append(("цены табло", f"{len(drift)} бумаг расходятся с TV >2% ({', '.join(drift[:4])}…) — протухшее закрытие Yahoo?"))
-    if "09:45" <= hm <= "16:50":
+    if "09:45" <= hm <= till("16:50"):
         a = last_regime(now)
         out.append(("светофор", "нет history.jsonl" if a is None else f"последний прогон {a:.0f} мин назад (норма ≤40)")
                    if a is None or a > 40 else None)
-    if "09:45" <= hm <= "16:50":   # движок пишет в лог карточку слота раз в 30 мин; вне сессии молчит (Ретро 17.12)
-        out.append(stale("движок MVP", LOGS[3], now, 40))
-    if "10:00" <= hm <= "16:55":   # Пульс: слот каждые 30 мин, досылка через 20 — тишина >40 мин значит, не ушло ничего
+    if "09:45" <= hm <= till("16:50"):   # движок пишет в лог карточку слота раз в 30 мин; вне сессии молчит (Ретро 17.12)
+        out.append(stale("движок MVP", LOGS[3], now, 40) or blind_engine(day))
+    if "10:00" <= hm <= till("16:55"):   # Пульс: слот каждые 30 мин, досылка через 20 — тишина >40 мин значит, не ушло ничего
         deliv = [json.loads(x) for x in DELIVERIES.read_text().splitlines() if x.strip()] if DELIVERIES.exists() else []
         last = max((datetime.fromisoformat(r["ts"]) for r in deliv if r["how"] == "server" or r.get("outbox")), default=None)
         gap = (now - last).total_seconds() / 60 if last else None
@@ -123,12 +148,12 @@ def checks(now, offsets):
         out.append(("Сводка", "не ушла ни от Claude, ни запасной версией"))
     # Качество Пульса: Claude отработал (rc=0), но в часы рынка решил «вне сессии» — слот потерян молча
     idle = [r for r in runs(day) if r["task"] == "pulse" and "вне сессии" in (r.get("result") or "")
-            and "09:45" <= f"{datetime.fromisoformat(r['ts']).astimezone(ET):%H:%M}" <= "16:50"]
+            and "09:45" <= f"{datetime.fromisoformat(r['ts']).astimezone(ET):%H:%M}" <= till("16:50")]
     if idle:
         out.append(("качество Пульса", "Claude ответил «вне сессии» в часы рынка: "
                     + ", ".join(f"{datetime.fromisoformat(r['ts']).astimezone(ET):%H:%M}" for r in idle[-3:])))
     q = HERE / "quotes.json"
-    if "09:32" <= hm <= "15:58":   # котировки TV: в сессию DXY и SPY должны обновляться
+    if "09:32" <= hm <= till("15:58"):   # котировки TV: в сессию DXY и SPY должны обновляться
         dx = json.loads(q.read_text())["quotes"] if q.exists() else {}
         old = [t for t in ("DX-Y.NYB", "SPY") if now.timestamp() - (dx.get(t, {}).get("t") or 0) > 180]
         if old:
@@ -182,7 +207,7 @@ def status(now=None):
          f"сегодня без Claude {rep['pulse']['server']} из {rep['pulse']['server'] + rep['pulse']['claude']}"
          if rep["pulse"]["server"] else None),
         ("Ретро дня", 8, None, last(retro),
-         "не было больше 30 ч" if et.weekday() in (1, 2, 3, 4, 5) and (not retro or
+         "не было больше 30 ч" if is_open(day - timedelta(days=1)) and (not retro or
                                     (now - datetime.fromisoformat(retro[-1]["ts"])).total_seconds() > 30 * 3600) else None),
         ("Claude-раннер", 4, "Claude-раннер", last(runs(day)), None),
         ("Обратная связь (TG)", 8, "обратная связь", mtime(POLL), None),
@@ -197,7 +222,7 @@ def status(now=None):
     for stage, layer, key, seen, warn in rows:
         keys = key if isinstance(key, tuple) else (key,)
         hit = "; ".join(fails[k] for k in keys if k in fails)
-        state = "fail" if hit else "warn" if warn else "idle" if et.weekday() > 4 else "ok"
+        state = "fail" if hit else "warn" if warn else "idle" if not is_open(day) else "ok"
         out.append({"stage": stage, "layer": layer, "state": state, "last": seen, "detail": hit or warn or ""})
     today = runs(day)
     rep["runner"] = {t: {"ok": sum(r["task"] == t and r.get("rc") == 0 for r in today),

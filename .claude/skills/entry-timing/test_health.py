@@ -47,6 +47,17 @@ class Health(unittest.TestCase):
         self.healthy()
         self.assertEqual(health.checks(SESSION, {}), [])
 
+    def test_engine_without_data_two_slots(self):
+        """21.12: FRED 403 — движок отвечал с Confidence 0, health показывал ok."""
+        self.healthy()
+        card = lambda hm, c: json.dumps({"kind": "card", "key": f"slot:20261215T{hm}", "mvp": {"confidence": c}}) + "\n"
+        cards = self.tmp / "regime/cards.jsonl"
+        with unittest.mock.patch.object(health, "CARDS", cards):
+            cards.write_text(card("1107", 100) + card("1137", 0))
+            self.assertEqual(health.checks(SESSION, {}), [])                       # один слот — ещё не алерт
+            cards.write_text(card("1107", 0) + card("1137", 0))
+            self.assertIn("Confidence 0", dict(health.checks(SESSION, {}))["движок MVP"])
+
     def test_stale_regime_missing_svodka_and_traceback(self):
         self.healthy()
         self.touch("regime/history.jsonl", json.dumps({"ts": "2026-12-15T10:37-05:00"}) + "\n")

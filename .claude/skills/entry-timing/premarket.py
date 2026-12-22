@@ -18,6 +18,8 @@ from datetime import datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from market_days import is_open
+
 HERE = Path(__file__).parent
 DIR = HERE / "premarket"
 PY = str(HERE / "venv" / "bin" / "python")
@@ -225,7 +227,7 @@ def fallback(argv):
     after = argv[argv.index("--after") + 1] if "--after" in argv else "08:45"
     now = datetime.now(ET)
     day = now.date()
-    if now.weekday() > 4 or now.strftime("%H:%M") < after or (DIR / f"{day}.sent").exists():
+    if not is_open(day) or now.strftime("%H:%M") < after or (DIR / f"{day}.sent").exists():
         return 0
     p = DIR / f"{day}.json"
     if not p.exists():
