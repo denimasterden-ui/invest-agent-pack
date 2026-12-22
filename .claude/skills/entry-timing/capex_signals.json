@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-15",
+ "updated": "2026-12-18",
  "note": "status: hold/cut/wait. Цвет только по официальным гайдам и цифрам; новости — подпись с тоном.",
  "companies": [
   {
@@ -151,6 +151,12 @@
      "text": "Покупки коллов июнь-27 700/740 ~$1.8M + MS цель $720, Loop $890, UBS Buy",
      "tone": "+",
      "source": "https://uk.investing.com/news/stock-market-news/morgan-stanley-cuts-meta-stock-price-target-on-higher-cloud-spending-outlook-93CH-4998850"
+    },
+    {
+     "date": "2026-12-14",
+     "text": "Wells Fargo: капекс AMZN+GOOGL+META+SpaceX на 2028 поднят ~+17% до ~$1.4 трлн (мощности 2028 > 2027), но рост выходит на плато — пик темпа в 2027 (прогноз брокера, не гайд)",
+     "tone": "0",
+     "source": "https://longbridge.com/en/news/308731516"
     }
    ]
   },
@@ -175,6 +181,12 @@
      "text": "Первые бонды в HK/Сингапуре ~$2–3B; евробонды 02.11 дороже майских",
      "tone": "−",
      "source": "https://yournews.com/2026/11/11/7262598/alphabet-plans-3-billion-hong-kong-and-singapore-bond-sale/"
+    },
+    {
+     "date": "2026-12-14",
+     "text": "Wells Fargo: капекс AMZN+GOOGL+META+SpaceX на 2028 поднят ~+17% до ~$1.4 трлн (мощности 2028 > 2027), но рост выходит на плато — пик темпа в 2027 (прогноз брокера, не гайд)",
+     "tone": "0",
+     "source": "https://longbridge.com/en/news/308731516"
     }
    ]
   },
@@ -199,6 +211,12 @@
      "text": "AWS продаёт Blackstone контроль в 13 ЦОД (~$5B, sale-leaseback)",
      "tone": "−",
      "source": "https://www.marketbeat.com/articles/why-amazon-wants-the-chips-and-blackstone-wants-the-buildings/"
+    },
+    {
+     "date": "2026-12-14",
+     "text": "Wells Fargo: капекс AMZN+GOOGL+META+SpaceX на 2028 поднят ~+17% до ~$1.4 трлн (мощности 2028 > 2027), но рост выходит на плато — пик темпа в 2027 (прогноз брокера, не гайд)",
+     "tone": "0",
+     "source": "https://longbridge.com/en/news/308731516"
     }
    ]
   },

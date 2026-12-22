@@ -95,15 +95,26 @@ class Ctx:
         return raw, c["label"]
 
 
-def judge(h, ctx):
-    """Статус гипотезы: отменена / подтверждена / k из n."""
+def stage(h, ctx, reached):
+    """Стадия сценария: последняя по порядку, где выполнено need условий из when (по умолчанию все).
+    after — стадия, которая уже была в прошлых прогонах (дно «Пилы» считается только после ретеста)."""
+    cur = None
+    for s in h.get("stages", []):
+        got = sum(ctx.ok(c)[0] for c in s["when"])
+        if got >= s.get("need", len(s["when"])) and s.get("after", s["name"]) in (*reached, s["name"]):
+            cur = s["name"]
+    return cur
+
+
+def judge(h, ctx, reached=()):
+    """Статус гипотезы: отменена / подтверждена / k из n; стадия — если у гипотезы есть stages."""
     fr = [ctx.ok(c) for c in h["for"]]
     ag = [ctx.ok(c) for c in h.get("against", [])]
     k, n = sum(ok for ok, _ in fr), len(fr)
     cancel = [lab for ok, lab in ag if ok]
     status = "отменена" if cancel else "подтверждена" if k == n else f"{k}/{n}"
     return {"id": h["id"], "name": h["name"], "prob": h["prob"], "group": h.get("group"), "k": k, "n": n,
-            "status": status, "yes": [lab for ok, lab in fr if ok], "no": [lab for ok, lab in fr if not ok], "cancel": cancel}
+            "status": status, "stage": stage(h, ctx, reached), "yes": [lab for ok, lab in fr if ok], "no": [lab for ok, lab in fr if not ok], "cancel": cancel}
 
 
 def budget(cfg, ctx):
@@ -136,7 +147,8 @@ def run(cfg, rows, prices, positions, state, now, closed):
     ctx = Ctx(rows, prices, closed, state.get("streak", {}))
     bud, why = budget(cfg["budget"], ctx)
     levels = cfg["budget"]["levels"]
-    hyps = {h["id"]: judge(h, ctx) for h in cfg["hypotheses"]}
+    reached = state.get("reached", {})
+    hyps = {h["id"]: judge(h, ctx, reached.get(h["id"], [])) for h in cfg["hypotheses"]}
     groups = {}
     for h in hyps.values():
         if h["group"] and h["status"] != "отменена":
@@ -190,8 +202,13 @@ def run(cfg, rows, prices, positions, state, now, closed):
                for g, l in leaders.items() if state.get("leaders", {}).get(g) not in (None, l)]
     changes += [f"{h['name']}: {state['hyps'][i]} → {h['status']}" for i, h in hyps.items()
                 if state.get("hyps", {}).get(i) not in (None, h["status"]) and "отменена" in (state["hyps"][i], h["status"])]
+    changes += [f"{h['name']}: стадия {state['stages'][i] or '—'} → {h['stage'] or '—'}" for i, h in hyps.items()
+                if i in state.get("stages", {}) and state["stages"][i] != h["stage"]]
     upcoming = [e for e in cfg["events"] if datetime.fromisoformat(e["at"]).replace(tzinfo=ET) > now]
     new_state = {"active": sorted(want), "leaders": leaders, "hyps": {i: h["status"] for i, h in hyps.items()},
+                 "stages": {i: h["stage"] for i, h in hyps.items()},
+                 "reached": {i: sorted(set(reached.get(i, [])) | {h["stage"]} - {None}) for i, h in hyps.items()
+                             if reached.get(i) or h["stage"]},
                  "streak": ctx.seen, "budget": bud, "ts": now.isoformat(timespec="minutes"),
                  "recalc": sorted(set(state.get("recalc", [])) | {k.split("|")[1] for k in want if k.startswith("ПЕРЕСЧЁТ")})}
     return {"budget": bud, "why": why, "hyps": hyps, "leaders": leaders, "commands": commands, "changes": changes,
@@ -210,7 +227,8 @@ def board(r, now):
     for h in r["hyps"].values():
         lead = " ← лидер" if r["leaders"].get(h["group"]) == h["id"] else ""
         detail = f"против: {', '.join(h['cancel'])}" if h["cancel"] else f"нет: {', '.join(h['no']) or '—'}"
-        lines.append(f"  {h['name']} · {h['prob']}% · {h['status']}{lead} · {detail}")
+        st = f" · стадия: {h['stage']}" if h["stage"] else ""
+        lines.append(f"  {h['name']} · {h['prob']}% · {h['status']}{lead}{st} · {detail}")
     if r["changes"]:
         lines += ["Смены:"] + [f"  • {c}" for c in r["changes"]]
     lines.append(f"Позиции: {', '.join(p['ticker'] for p in r['positions']) or 'нет'}")
@@ -344,7 +362,7 @@ def main():
     STATE.write_text(json.dumps(r["state"], ensure_ascii=False))
     with JOURNAL.open("a") as f:
         f.write(json.dumps({"ts": r["state"]["ts"], "budget": r["budget"], "commands": r["commands"], "changes": r["changes"],
-                            "hyps": {i: {k: h[k] for k in ("status", "k", "n", "prob")} for i, h in r["hyps"].items()},
+                            "hyps": {i: {k: h[k] for k in ("status", "stage", "k", "n", "prob")} for i, h in r["hyps"].items()},
                             "leaders": r["leaders"]}, ensure_ascii=False) + "\n")
     outbox = os.environ.get("TG_OUTBOX")
     if outbox:

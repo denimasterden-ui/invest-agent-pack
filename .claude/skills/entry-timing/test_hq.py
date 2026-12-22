@@ -26,7 +26,8 @@ def px(last, prev=None, n=60):
 
 def market(**over):
     base = {"HYG": px(76.1), "LQD": px(103.8), "SMH": px(427), "^NDX": px(26300), "^DJI": px(49000),
-            "AVGO": px(340), "MRVL": px(149), "SHOP": px(150), "CBRS": px(105), "NE": px(39.5)}
+            "AVGO": px(340), "MRVL": px(149), "SHOP": px(150), "CBRS": px(105), "NE": px(39.5),
+            "^GSPC": px(7300), "^TNX": px(4.98), "DX-Y.NYB": px(106.4), "JPY=X": px(161.7), "BIZD": px(11.87)}
     base.update(over)
     return base
 
@@ -204,6 +205,40 @@ class TestDrafts(unittest.TestCase):
         r = go()
         c = next(c for c in r["commands"] if c.startswith("ПЕРЕСЧЁТ · ORCL"))
         self.assertIn(f"черновик: {ORCL_RPO}", c)
+
+
+class TestStages(unittest.TestCase):
+    """Стадии сценариев маршрута 18.12–09.01: где внутри сценария мы сейчас."""
+    LAMPS = {"Кривая VIX 9д/3м": "on", "Ф2·2000 · RSP сильнее SPY (10 дн.)": "off",
+             "Ф1 пик паники ниже прошлого": "wait", "Ф1 конец · GLD перестал падать": "off"}
+
+    def rs(self, easy="wait", **over):
+        lamps = {**self.LAMPS, **{k.replace("_", " "): v for k, v in over.items()}}
+        return rows(easy=easy) + [{"track": "Гипотеза", "name": k, "status": v, "regime": ""} for k, v in lamps.items()]
+
+    def test_saw_goes_then_retest_then_bottom(self):
+        m = market(**{"^TNX": px(5.02), "^GSPC": px(7340), "SMH": px(463, 470), "HYG": px(76.0), "LQD": px(103.0)})
+        r1 = go(r=self.rs(), m=m)
+        self.assertEqual(r1["hyps"]["P"]["stage"], "идёт")
+        # дно не засчитывается без ретеста: условия «дна» сейчас и так почти выполнены
+        retest = market(**{"^TNX": px(5.05), "^GSPC": px(7150, 7340), "SMH": px(440, 463),
+                           "HYG": px(75.9), "LQD": px(103.0)})
+        r2 = go(r=self.rs(), m=retest, state=r1["state"])
+        self.assertEqual(r2["hyps"]["P"]["stage"], "ретест начался")
+        self.assertIn("Пила с ретестом (база): стадия идёт → ретест начался", r2["changes"])
+        bottom = market(**{"^TNX": px(4.95), "^GSPC": px(7000, 6960), "SMH": px(440, 445),
+                           "HYG": px(75.9), "LQD": px(103.0)})
+        r3 = go(r=self.rs(), m=bottom, state=r2["state"])
+        self.assertEqual(r3["hyps"]["P"]["stage"], "дно поймано")
+        self.assertIn("стадия: дно поймано", hq.board(r3, NOW))
+
+    def test_bottom_needs_retest_first(self):
+        m = market(**{"^TNX": px(4.95), "^GSPC": px(7340), "HYG": px(76.0), "LQD": px(103.0)})
+        self.assertNotEqual(go(r=self.rs(), m=m)["hyps"]["P"]["stage"], "дно поймано")
+
+    def test_break_early_signs(self):
+        m = market(**{"^TNX": px(5.08), "DX-Y.NYB": px(106.9)})
+        self.assertEqual(go(r=self.rs(), m=m)["hyps"]["K"]["stage"], "ранние признаки")
 
 
 class TestGuardPositions(unittest.TestCase):
