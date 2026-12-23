@@ -16,11 +16,13 @@
 import hashlib
 import json
 import os
+import re
 import sys
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).parent
 STORIES = Path.home() / ".cache" / "invest-news" / "stories.json"
@@ -89,6 +91,15 @@ def log_delivery(now, how, outbox, tag=None):
                              **({"tag": tag} if tag else {})}) + "\n")
 
 
+def stale_minutes(text, now):
+    """На сколько минут время в шапке «📊 Пульс HH:MM ET» расходится с now; не Пульс — 0 (22.12 дважды ушёл старый файл)."""
+    m = re.match(r"📊 Пульс (\d{1,2}):(\d{2}) ET", text)
+    if not m:
+        return 0
+    et = now.astimezone(ZoneInfo("America/New_York"))
+    return abs(et.hour * 60 + et.minute - int(m[1]) * 60 - int(m[2]))
+
+
 def load_env():
     env = HERE / ".env"
     if env.exists():
@@ -135,6 +146,9 @@ def main(argv):
         text = sys.stdin.read().strip()
         if not text:
             raise SystemExit("пустой текст — нечего публиковать")
+        if (off := stale_minutes(text, now)) > 20:
+            print(f"НЕ ОТПРАВЛЕНО: время в шапке расходится с текущим на {off} мин — это старый файл. Запиши новый текст и повтори")
+            return 6
         names = [n for n in (argv[argv.index("--outbox") + 1].split(",") if "--outbox" in argv else []) if n]
         if names and not any((OUTBOX / Path(n).name).exists() for n in names):   # мак и сервер: публикует первый
             print("слот уже опубликован (файлов ящика нет) — второй раз не отправляю")

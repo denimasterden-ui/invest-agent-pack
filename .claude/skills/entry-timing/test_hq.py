@@ -48,6 +48,18 @@ class TestHQ(unittest.TestCase):
         self.assertEqual(r["budget"], "половина")
         self.assertTrue(any(c.startswith("ВХОД AVGO") and "акции или спред" in c for c in r["commands"]))
 
+    def test_no_entry_when_live_price_fell_below_trigger(self):
+        class Day(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return NOW
+        with unittest.mock.patch.object(hq, "datetime", Day):
+            r = go(m=market(AVGO=px(340, 350.8)), closed=False)   # вчера 350.8 выше 346.1, сейчас 340
+            old = go(m=market(AVGO=px(340, 350.8)), closed=False, state={"active": ["ВХОД|AVGO"]})
+        self.assertFalse(any(c.startswith("ВХОД AVGO") for c in r["commands"]))
+        self.assertTrue(any("AVGO" in p and "входа нет" in p for p in r["prelim"]))
+        self.assertIn("ВХОД|AVGO", old["state"]["active"])       # вернётся — команда не повторится
+
     def test_intraday_is_only_preliminary(self):
         class Day(datetime):                                   # «сегодня» = 14.12, а не дата запуска тестов
             @classmethod

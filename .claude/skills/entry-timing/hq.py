@@ -164,7 +164,7 @@ def run(cfg, rows, prices, positions, state, now, closed):
             groups.setdefault(h["group"], []).append(h)
     leaders = {g: max(hs, key=lambda h: (h["k"] / h["n"], h["prob"]))["id"] for g, hs in groups.items()}
 
-    want, prelim = {}, []   # want: ключ команды → текст (активные сейчас)
+    want, prelim, kept = {}, [], set()   # want: ключ команды → текст (активные сейчас)
     lock_now = ctx.regime.get("Вход: лопаты")
     for s in cfg["strategies"]:
         basis = hyps[s["basis"]]
@@ -175,7 +175,11 @@ def run(cfg, rows, prices, positions, state, now, closed):
             c = float(closes(prices[t], closed).iloc[-1])
             live = float(prices[t].Close.dropna().iloc[-1])
             if t not in held:
-                if allowed and c > lv["trigger"]:
+                if allowed and c > lv["trigger"] and live <= lv["trigger"] and not closed:   # 22.12: «ВХОД MRVL» по вчерашним 174.90 при живых 158.56
+                    prelim.append(f"{t}: вчера закрылась выше триггера {lv['trigger']:g}, сейчас {live:.2f} — ниже, входа нет")
+                    if f"ВХОД|{t}" in state.get("active", []):
+                        kept.add(f"ВХОД|{t}")               # вернётся выше — ту же команду не повторять
+                elif allowed and c > lv["trigger"]:
                     want[f"ВХОД|{t}"] = (f"ВХОД {t} · «{s['name']}»: закрытие {c:.2f} > триггер {lv['trigger']:g} · "
                                          f"бюджет {bud} → {cfg['budget']['instrument'][bud]} · слом {lv['fail']:g}")
                 elif allowed and live > lv["trigger"] and not closed:
@@ -214,7 +218,7 @@ def run(cfg, rows, prices, positions, state, now, closed):
     changes += [f"{h['name']}: стадия {state['stages'][i] or '—'} → {h['stage'] or '—'}" for i, h in hyps.items()
                 if i in state.get("stages", {}) and state["stages"][i] != h["stage"]]
     upcoming = [e for e in cfg["events"] if datetime.fromisoformat(e["at"]).replace(tzinfo=ET) > now]
-    new_state = {"active": sorted(want), "leaders": leaders, "hyps": {i: h["status"] for i, h in hyps.items()},
+    new_state = {"active": sorted(set(want) | kept), "leaders": leaders, "hyps": {i: h["status"] for i, h in hyps.items()},
                  "stages": {i: h["stage"] for i, h in hyps.items()},
                  "reached": {i: sorted(set(reached.get(i, [])) | {h["stage"]} - {None}) for i, h in hyps.items()
                              if reached.get(i) or h["stage"]},

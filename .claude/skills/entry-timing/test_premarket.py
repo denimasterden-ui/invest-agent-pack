@@ -20,7 +20,7 @@ class Calendar(unittest.TestCase):
                 {"id": "pce", "at": "2026-12-23T08:30", "label": "PCE"}]}))
             with mock.patch.object(pm, "HERE", d):
                 cal = pm.calendar(date(2026, 12, 14))
-        self.assertEqual(cal, [{"date": "2026-12-14", "what": "ORCL FQ2 · 16:05 ET"}])
+        self.assertEqual(cal, [{"date": "2026-12-14", "what": "ORCL FQ2 · 16:05 ET", "minor": False, "data": []}])
 
     def test_no_hq_file(self):
         with tempfile.TemporaryDirectory() as d:

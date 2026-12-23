@@ -2,7 +2,7 @@
 import json
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import econ_calendar as ec
@@ -36,6 +36,22 @@ class Calendar(unittest.TestCase):
             ids = [e["id"] for e in ec.events(manual, p)]
             self.assertEqual(ids, ["retail-nov", "cal-2026-12-16T09:45", "cal-2026-12-17T08:30"])
             self.assertEqual([e["id"] for e in ec.events(manual, p, key_only=True)], ["retail-nov", "cal-2026-12-16T09:45"])
+
+    def test_low_with_forecast_is_minor_and_keeps_numbers(self):
+        feed = [{"title": "Richmond Manufacturing Index", "country": "USD", "date": "2026-12-22T10:15:00-05:00", "impact": "Low", "forecast": "4", "previous": "3"},
+                {"title": "API Weekly Statistical Bulletin", "country": "USD", "date": "2026-12-22T16:30:00-05:00", "impact": "Low", "forecast": "", "previous": ""},
+                {"title": "Core PCE Price Index m/m", "country": "USD", "date": "2026-12-23T08:30:00-05:00", "impact": "High", "forecast": "0.2%", "previous": "0.3%"},
+                {"title": "Durable Goods Orders m/m", "country": "USD", "date": "2026-12-23T08:30:00-05:00", "impact": "Low", "forecast": "-0.7%", "previous": "0.2%"}]
+        manual = [{"id": "pce", "at": "2026-12-23T08:30", "label": "PCE", "expects": {}}]
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "calendar.json"
+            p.write_text(json.dumps(ec.pick(feed)))
+            self.assertEqual([e["id"] for e in ec.events(manual, p)], ["pce"])      # второстепенное ПЕРЕСЧЁТ не запускает
+            evs = ec.events(manual, p, minor=True)
+            rows = ec.show(evs, datetime(2026, 12, 22, 10, 25, tzinfo=ec.ET))
+        self.assertEqual([(r["label"], r["released_min"]) for r in rows], [("Richmond Manufacturing Index", 10), ("PCE", None)])
+        self.assertEqual(rows[0]["data"], [{"title": "Richmond Manufacturing Index", "forecast": "4", "previous": "3"}])
+        self.assertEqual([x["title"] for x in rows[1]["data"]], ["Core PCE Price Index m/m", "Durable Goods Orders m/m"])
 
     def test_merge_keeps_past_drops_old(self):
         old = [{"id": "cal-2026-10-01T08:30", "at": "2026-10-01T08:30"}, {"id": "cal-2026-12-10T08:30", "at": "2026-12-10T08:30"}]

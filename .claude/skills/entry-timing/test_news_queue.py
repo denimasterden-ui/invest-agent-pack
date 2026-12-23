@@ -36,6 +36,12 @@ class Queue(unittest.TestCase):
                           story("Stale", ["a", "b"], seen="2026-11-30T10:00+00:00")], BOARD, NOW, 18)
         self.assertEqual([r["title"] for r in rows], ["Wide"])
 
+    def test_old_pulse_text_is_refused(self):
+        now = datetime(2026, 12, 22, 21, 13, tzinfo=timezone.utc)      # 16:13 ET
+        self.assertEqual(nq.stale_minutes("📊 Пульс 11:12 ET · 23:12 +07\n…", now), 301)
+        self.assertLessEqual(nq.stale_minutes("📊 Пульс 16:07 ET · 04:07 +07", now), 20)
+        self.assertEqual(nq.stale_minutes("🔁 Ретро дня 22.12", now), 0)
+
     def test_publish_dry_needs_text(self):
         import io
         sys.stdin = io.StringIO("")
