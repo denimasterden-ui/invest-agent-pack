@@ -62,6 +62,15 @@ class Dynamics(unittest.TestCase):
         self.assertIn("P 3/4 ↑ ← лидер", txt)
         self.assertLess(len(txt), 900)
 
+    def test_card_has_horizon_missing_and_calm_scale(self):
+        cfg = {"hypotheses": [{"id": "P", "name": "Пила", "until": "2027-01-09", "for": [{"label": x} for x in "abcd"]}]}
+        s = [slot("2026-12-17T16:37", vix=26), slot("2026-12-18T16:37", vix=17, k=3, yes=("a", "b", "c (с дивидендом 75.08)"))]
+        c = d.card(s, cfg)
+        self.assertEqual((c["calm_scale"]["now"], c["calm_scale"]["день назад"]), (90, 41))
+        self.assertEqual(c["metrics"][1]["за день"], "-9.0, лучше")
+        x = c["scenarios"][0]
+        self.assertEqual((x["met"], x["was"], x["missing"], x["until"]), ("3/4", {"день назад": "2/4"}, ["d"], "2027-01-09"))
+
     def test_ask_parses_only_own_command(self):
         with mock.patch.object(d, "load", return_value=[]), mock.patch.object(d, "since", side_effect=lambda s, n, c: n):
             self.assertEqual([d.ask(x) for x in ("что изменилось", "Что изменилось за 3 дня?", "что изменилось за неделю",

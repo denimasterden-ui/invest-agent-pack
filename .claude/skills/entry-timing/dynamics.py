@@ -1,6 +1,7 @@
 """Динамика режима и сценариев: сейчас против вчерашнего закрытия и против недели назад (без сети, без LLM).
 
   python dynamics.py            # блок для Пульса
+  python dynamics.py card       # JSON для Сводки и Итога дня
   python dynamics.py since 2    # «что изменилось, пока тебя не было» — против закрытия N сессий назад
 
 Источники — журналы контура: history.jsonl (лампы), hq_journal.jsonl (сценарии штаба), cards.jsonl движка
@@ -15,6 +16,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
+from fear_signal import scale
 from market_days import at_close
 
 CACHE = Path.home() / ".cache" / "invest-regime"
@@ -288,6 +290,41 @@ def since(slots, n, cfg):
                       "", "Что произошло:", *(ev[-15:] or ["• смен не было"]), "", "Решение за тобой, я не советник."])
 
 
+def card(slots, cfg):
+    """Режим и сценарии для Сводки и Итога дня: JSON без жаргона — страх, показатели, ширина, сценарии с горизонтом."""
+    cur, refs = slots[-1], [("день", back(slots, 1)), ("неделю", back(slots, 5))]
+    refs = [(n, j) for n, j in refs if j is not None]
+    was = lambda f: {f"{n} назад": f(slots[j]) for n, j in refs}
+    vix = lambda s: s["lamps"].get("VIX")
+    calm = lambda s: round(scale(vix(s))) if vix(s) else None
+    rows = []
+    for m in METRICS:
+        if (v := cur["lamps"].get(m[0])) is None:
+            continue
+        ch = {}
+        for n, j in refs:
+            if (a := slots[j]["lamps"].get(m[0])) is not None:
+                txt, side = move(m, a, v, n != "день")
+                ch[f"за {n}"] = "почти без изменений" if not side else f"{txt[:-2]}, {'лучше' if side > 0 else 'хуже'}"
+        rows.append({"name": m[1], "now": round(v, 2), **ch})
+    names, scen = {h["id"]: h for h in (cfg or {}).get("hypotheses", [])}, []
+    for k, h in cur["hyps"].items():
+        c = names.get(k)
+        if not c or c.get("until", "9999") < cur["ts"][:10]:
+            continue
+        yes = h["yes"]
+        clean = lambda x: re.sub(r" \(с дивидендом.*?\)", "", x)
+        scen.append({"name": c["name"], "means": c.get("text"), "until": c.get("until"), "met": f"{h['k']}/{h['n']}", "cancelled": h["status"] == "отменена",
+                     "leader": k in cur["leaders"].values(), "was": was(lambda s: (lambda x: x and f"{x['k']}/{x['n']}")(s["hyps"].get(k))),
+                     "missing": None if yes is None else [x["label"] for x in c["for"] if x["label"] not in {clean(y) for y in yes}]})
+    j = refs[-1][1] if refs else None
+    now10 = last(slots, len(slots) - 1, "rows") or {}
+    return {"asof": cur["ts"], "calm_scale": {"now": calm(cur), **was(calm), "note": "0 — паника, 100 — спокойствие; ниже 45 начинается страх"},
+            "metrics": rows, "breadth_week": breadth(slots, j) if j is not None else None,
+            "looks_like_last_10_days": {n: {"now": f"{now10[k][0]}/{now10[k][1]}", **was(lambda s, k=k: (lambda r: r and f"{r[k][0]}/{r[k][1]}")(last(slots, slots.index(s), "rows")))}
+                                        for k, n in ROWS.items() if k in now10}, "scenarios": scen}
+
+
 def ask(text):
     """Команда боту «что изменилось [за N дней | за неделю]» → ответ; не она → None."""
     m = ASK.match(" ".join(text.split()))
@@ -298,4 +335,7 @@ def ask(text):
 
 if __name__ == "__main__":
     s, c = load(), config()
+    if sys.argv[1:2] == ["card"]:
+        print(json.dumps(card(s, c), ensure_ascii=False, indent=1))
+        sys.exit(0)
     print(since(s, int(sys.argv[2]) if len(sys.argv) > 2 else 2, c) if sys.argv[1:2] == ["since"] else block(s, c))
