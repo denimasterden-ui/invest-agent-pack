@@ -191,6 +191,7 @@ def status(now=None):
     last = lambda rows: rows[-1]["ts"] if rows else None
     pulse = [r for r in deliv if r["how"] == "server" or r.get("outbox")]
     retro = [r for r in deliv if r.get("tag") == "retro"]
+    itog = [r for r in deliv if r.get("tag") == "itog"]
     mtime = lambda f: datetime.fromtimestamp(f.stat().st_mtime, timezone.utc).isoformat(timespec="minutes") if f.exists() else None
     a = last_regime(now)
     sent = HERE / "premarket" / f"{day}.sent"
@@ -206,6 +207,9 @@ def status(now=None):
         ("Пульс", 2, ("Пульс", "качество Пульса"), last(pulse),
          f"сегодня без Claude {rep['pulse']['server']} из {rep['pulse']['server'] + rep['pulse']['claude']}"
          if rep["pulse"]["server"] else None),
+        ("Итог дня", 8, None, last(itog),                      # первый запуск 23.12: пока записей нет — молчим
+         "не было больше 30 ч" if itog and is_open(day - timedelta(days=1)) and
+                                    (now - datetime.fromisoformat(itog[-1]["ts"])).total_seconds() > 30 * 3600 else None),
         ("Ретро дня", 8, None, last(retro),
          "не было больше 30 ч" if is_open(day - timedelta(days=1)) and (not retro or
                                     (now - datetime.fromisoformat(retro[-1]["ts"])).total_seconds() > 30 * 3600) else None),
