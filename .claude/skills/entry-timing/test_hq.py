@@ -183,6 +183,25 @@ class TestDrafts(unittest.TestCase):
             with self.assertRaises((ValueError, KeyError)):
                 hq.add_drafts({}, [bad], NOW, self.dir)
 
+    def test_answer_from_telegram_applies_or_rejects(self):
+        p = self.dir / "drafts.json"
+        drafts = {}
+        hq.add_drafts(drafts, [orcl_draft(), orcl_draft(lamp=ORCL_CAPEX, status="hold", verdict="капекс держат")], NOW, self.dir)
+        p.write_text(json.dumps(drafts))
+        go = lambda t: hq.answer(t, NOW, self.dir, p)
+        self.assertEqual([go(x) for x in ("да, посмотри AVGO", "да", "нет xyz-1", "охрана")], [None] * 4)
+        self.assertTrue(go("нет orcl-fq2 гайд").startswith("✗"))
+        self.assertTrue(go("Да orcl-fq2").startswith("✓ " + ORCL_RPO))
+        self.assertIn("нечего решать", go("да orcl-fq2"))
+        saved = json.loads(p.read_text())
+        self.assertIsNone(saved["orcl-fq2|" + ORCL_CAPEX]["applied"])       # отклонённый не применился вместе с остальными
+
+    def test_waiting_only_older_than_day(self):
+        drafts = {}
+        hq.add_drafts(drafts, [orcl_draft()], NOW, self.dir)
+        self.assertEqual(hq.waiting(drafts, NOW.replace(hour=20)), [])
+        self.assertEqual(hq.waiting(drafts, NOW.replace(day=16))[0]["hours"], 48)
+
     def test_apply_moves_draft_into_card(self):
         drafts = {}
         hq.add_drafts(drafts, [orcl_draft(), orcl_draft(lamp=ORCL_CAPEX, status="hold", verdict="капекс держат")],

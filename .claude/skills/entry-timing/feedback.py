@@ -5,7 +5,8 @@
   python feedback.py done --ids 12,13
 
 Строгие команды охраны («смотрю…», «взял…», «закрыл…», «снять…», «охрана») разбирает rt_watch.handle сразу,
-«что изменилось [за N дней | за неделю]» — dynamics.ask:
+«что изменилось [за N дней | за неделю]» — dynamics.ask,
+«да <событие>» / «нет <событие>» по черновику вердикта — hq.answer:
 ответ — в чат, сделка — в TRADES_FILE; в журнал обратной связи они идут уже разобранными.
 Берутся только сообщения из TG_CHAT_ID (личный чат с ботом). Вебхук у бота не должен быть включён —
 иначе getUpdates не работает. Разбор (сделка, оценка Пульса, идея) — суждение Claude, здесь только транспорт.
@@ -77,10 +78,11 @@ def main(argv):
         got = keep(ups, os.environ["TG_CHAT_ID"])
         FEEDBACK.parent.mkdir(parents=True, exist_ok=True)
         import dynamics
+        import hq
         import rt_watch
         free, cmds = [], []
         for g in got:
-            ans = dynamics.ask(g["text"])
+            ans = dynamics.ask(g["text"]) or hq.answer(g["text"])
             res = (ans, None) if ans else rt_watch.handle(g["text"])
             if res is None:
                 free.append(g)

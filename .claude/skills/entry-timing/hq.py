@@ -13,6 +13,7 @@
 """
 import json
 import os
+import re
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -297,7 +298,7 @@ def apply(drafts, event, lamp, today, d):
     """Перенести неприменённые черновики события (или одной лампы) в файлы вердиктов."""
     done = []
     for k, x in drafts.items():
-        if x["event"] != event or x["applied"] or (lamp and x["lamp"] != lamp):
+        if x["event"] != event or x["applied"] or x.get("rejected") or (lamp and x["lamp"] != lamp):
             continue
         path, data, item, _ = find_card(x["lamp"], d)
         item["status"], item["verdict"] = x["status"], x["verdict"]
@@ -321,7 +322,7 @@ def load_cfg():
 
 def draft_text(drafts, event, d):
     """Одно сообщение в Telegram: черновики события на подтверждение."""
-    xs = [x for x in drafts.values() if x["event"] == event and not x["applied"]]
+    xs = [x for x in drafts.values() if x["event"] == event and not x["applied"] and not x.get("rejected")]
     label = next(e["label"] for e in load_cfg()["events"] if e["id"] == event)
     lines = [f"📝 Черновик вердикта · {label}"]
     for x in xs:
@@ -329,8 +330,45 @@ def draft_text(drafts, event, d):
         lines += ["", f"{x['lamp']}: {color(x['lamp'], was)} → {color(x['lamp'], x['status'])} ({x['status']})",
                   f"факты: {x['facts']}", f"вердикт: {x['verdict']}",
                   f"новость: ({x['news']['tone']}) {x['news']['text']}", f"источник: {x['news']['source']}"]
-    lines += ["", f"Цвет ставишь ты: «да {event}» — применить всё, «да {event} <лампа>» — одну, молчание — не применяю.",
+    lines += ["", f"Цвет ставишь ты: «да {event}» — применить всё, «да {event} <лампа>» — одну, «нет {event}» — отклонить. Молчание — не применяю.",
               "", "Решение за тобой, я не советник."]
+    return "\n".join(lines)
+
+
+def waiting(drafts, now, hours=24):
+    """Черновики без решения дольше hours: [{event, lamps, hours}] — напоминание в Итоге дня."""
+    out = {}
+    for x in drafts.values():
+        age = (now - datetime.fromisoformat(x["created"])).total_seconds() / 3600
+        if not x["applied"] and not x.get("rejected") and age >= hours:
+            e = out.setdefault(x["event"], {"event": x["event"], "lamps": [], "hours": round(age)})
+            e["lamps"].append(x["lamp"])
+    return list(out.values())
+
+
+def answer(text, now=None, d=HERE, path=None):
+    """Ответ Дениса боту «да <событие> [лампа]» / «нет <событие> [лампа]» → что сделано; не такая команда → None.
+    Событие — только из черновиков: «да, посмотри AVGO» остаётся обычным сообщением."""
+    path = path or DRAFTS
+    m = re.match(r"^(да|нет)\s+([a-z0-9][a-z0-9-]+)(?:\s+(.+))?$", " ".join(text.split()), re.I)
+    drafts = json.loads(path.read_text()) if path.exists() else {}
+    if not m or m[2].lower() not in {x["event"] for x in drafts.values()}:
+        return None
+    now, event = now or datetime.now(ET), m[2].lower()
+    open_ = [x for x in drafts.values() if x["event"] == event and not x["applied"] and not x.get("rejected")
+             and (not m[3] or m[3].lower() in x["lamp"].lower())]
+    if not open_:
+        return f"По {event} нечего решать: черновиков без ответа нет" + (f" (лампа «{m[3]}» не найдена)" if m[3] else "")
+    lines = []
+    for x in open_:
+        was = color(x["lamp"], find_card(x["lamp"], d)[2].get("status"))
+        if m[1].lower() == "да":
+            apply(drafts, event, x["lamp"], now.date(), d)
+            lines.append(f"✓ {x['lamp']}: {was} → {color(x['lamp'], x['status'])} · {x['verdict']}")
+        else:
+            x["rejected"] = now.date().isoformat()
+            lines.append(f"✗ {x['lamp']}: черновик отклонён, остаётся {was}")
+    path.write_text(json.dumps(drafts, ensure_ascii=False, indent=1) + "\n")
     return "\n".join(lines)
 
 
@@ -339,6 +377,9 @@ def drafts_cli(argv):
     now = datetime.now(ET)
     if argv[0] == "due":
         print(json.dumps(due(load_cfg(), drafts, now, HERE), ensure_ascii=False, indent=1))
+        return
+    if argv[0] == "waiting":
+        print(json.dumps(waiting(drafts, now), ensure_ascii=False, indent=1))
         return
     if argv[0] == "draft":
         new = json.loads(Path(argv[1]).read_text())
@@ -351,7 +392,7 @@ def drafts_cli(argv):
 
 
 def main():
-    if len(sys.argv) > 1 and sys.argv[1] in ("due", "draft", "apply"):
+    if len(sys.argv) > 1 and sys.argv[1] in ("due", "draft", "apply", "waiting"):
         return drafts_cli(sys.argv[1:])
     cfg = load_cfg()
     rpath = Path(sys.argv[sys.argv.index("--regime") + 1]) if "--regime" in sys.argv else REGIME
