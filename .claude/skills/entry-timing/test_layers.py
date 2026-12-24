@@ -91,6 +91,32 @@ class Layers(unittest.TestCase):
             with self.assertRaises(SystemExit):                                # свечей новой сессии ещё нет — старое не подменяем
                 L.save(at(24, 13, 30), lambda day: {"asof": "2026-12-23"})
 
+    def liq(self, last=(6749.7, 924.4, 9.9)):
+        """Три года недель без изменений и числа 18.11 и 16.12.2026, $ млрд."""
+        ix = pd.date_range(end="2026-12-16", periods=160, freq="W-WED")
+        d = pd.DataFrame({"assets": 6741.5 + noise(1, 8)[:160], "tga": 892.3 + noise(2, 60)[:160], "rrp": .3}, ix)
+        d.iloc[-5], d.iloc[-1] = (6741.5, 892.3, .3), last
+        return d
+
+    def test_liquidity_line_explains_and_does_not_vote(self):
+        t = L.liquidity_line(self.liq(), pd.Timestamp("2026-12-23"))
+        self.assertIn("за 4 недели −33 млрд — почти без изменений", t["text"])
+        self.assertIn("активы ФРС +8, счёт Минфина −32, обратное РЕПО −10", t["text"])
+        self.assertIn("на 16.12", t["text"])
+        self.assertIn("упала", L.liquidity_line(self.liq((6500.0, 924.4, 9.9)), pd.Timestamp("2026-12-23"))["text"])
+        b, nm = bars(), {"theme": THEME, "watch": ["AAPL"]}
+        a, c = L.card(b, nm), L.card(b, nm, liq=self.liq((3000.0, 924.4, 9.9)))
+        self.assertEqual([x["state"] for x in a["layers"]], [x["state"] for x in c["layers"]])
+        self.assertEqual(a["reading"], c["reading"])
+        self.assertIn("Ликвидность ФРС", L.text(c))
+        self.assertNotIn("Ликвидность ФРС", L.text(a))            # FRED не ответил — строки просто нет
+
+    def test_liquidity_known_only_after_thursday_release(self):
+        d = self.liq()
+        self.assertIn("на 09.12", L.liquidity_line(d, pd.Timestamp("2026-12-17"))["text"])      # данные среды выйдут вечером четверга
+        self.assertIn("на 16.12", L.liquidity_line(d, pd.Timestamp("2026-12-18"))["text"])
+        self.assertIsNone(L.liquidity_line(d, pd.Timestamp("2027-01-20")))                       # старше трёх недель — не показываем
+
     def test_asof_does_not_see_future(self):
         b, nm = bars(), {"theme": THEME, "watch": ["AAPL"]}
         cut = str(IX[-6].date())

@@ -23,7 +23,7 @@ from market_picture import EDGE, WIN, third
 
 HERE = Path(__file__).resolve().parent
 CACHE = Path.home() / ".cache" / "invest-regime"
-SAVED, LOG = CACHE / "layers.json", CACHE / "layers_log.jsonl"
+SAVED, LOG, FRED = CACHE / "layers.json", CACHE / "layers_log.jsonl", CACHE / "fred_liquidity.csv"
 WEEK, NOISE = 5, .5             # срок голосования и порог шума в σ недельных изменений
 BROAD = ("AAPL MSFT NVDA AMZN GOOGL META AVGO JPM LLY V MA UNH XOM COST WMT PG JNJ HD ORCL BAC ABBV KO NFLX CVX CRM AMD TMO PEP LIN MCD CSCO ACN "
          "ABT WFC ADBE TXN QCOM DHR INTU GE CAT AMAT VZ PFE IBM CMCSA DIS PM NEE UNP RTX LOW SPGI HON GS AMGN T COP BKNG MS AXP ISRG SYK BLK ELV "
@@ -168,8 +168,44 @@ def f(x, n=0):
     return f"{x:,.{n}f}".replace(",", " ")
 
 
-def card(bars, names, asof=None, earn=None):
-    """bars — {'Open': таблица, …, 'Volume'}; names — {'theme': [...], 'watch': [...]}; earn — earnings()."""
+def liquidity():
+    """Недельные данные FRED, $ млрд: активы ФРС, счёт Минфина, обратное РЕПО. Не ответил — прошлая загрузка; нет и её — None."""
+    import urllib.request
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(s):
+        with urllib.request.urlopen(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={s}", timeout=20) as r:
+            return pd.read_csv(r, index_col=0, parse_dates=True, na_values=".").iloc[:, 0].dropna()
+    try:
+        with ThreadPoolExecutor(3) as p:
+            a, t, q = p.map(one, ("WALCL", "WDTGAL", "RRPONTSYD"))
+        out = {"assets": a / 1e3, "tga": t / 1e3, "rrp": q}
+        d = pd.DataFrame({k: v.reindex(out["assets"].index, method="ffill", limit=5) for k, v in out.items()}).dropna()
+        CACHE.mkdir(parents=True, exist_ok=True)
+        d.to_csv(FRED)
+        return d
+    except (OSError, ValueError) as e:
+        print(f"FRED: {type(e).__name__} — беру прошлую загрузку", file=sys.stderr)
+        return pd.read_csv(FRED, index_col=0, parse_dates=True) if FRED.exists() else None
+
+
+def liquidity_line(d, day):
+    """Чистая ликвидность ФРС = активы − счёт Минфина − обратное РЕПО. Пояснение без голоса: на истории связь слабая
+    (reports/liquidity-2026-12-24). Данные среды выходят в четверг вечером — раньше пятницы их не показываем."""
+    if d is None or (d := d[d.index + pd.Timedelta(days=2) <= day]).shape[0] < 60 or (day - d.index[-1]).days > 21:
+        return None
+    net = d.assets - d.tga - d.rrp
+    part = d.iloc[-1] - d.iloc[-5]
+    chg, lim = net.iloc[-1] - net.iloc[-5], NOISE * net.diff(4).tail(156).std()
+    s = lambda x: f"{x:+.0f}".replace("-", "−")
+    word = "почти без изменений" if abs(chg) <= lim else "выросла" if chg > 0 else "упала"
+    return {"date": str(d.index[-1].date()), "net_bln": round(net.iloc[-1]), "chg_4w": round(chg), "chg_13w": round(net.iloc[-1] - net.iloc[-14]), "word": word,
+            "text": f"Ликвидность ФРС: ${f(net.iloc[-1])} млрд, за 4 недели {s(chg)} млрд — {word} (активы ФРС {s(part.assets)}, счёт Минфина {s(-part.tga)}, "
+                    f"обратное РЕПО {s(-part.rrp)}); данные на {d.index[-1]:%d.%m}, на состояние слоя не влияет"}
+
+
+def card(bars, names, asof=None, earn=None, liq=None):
+    """bars — {'Open': таблица, …, 'Volume'}; names — {'theme': [...], 'watch': [...]}; earn — earnings(); liq — liquidity()."""
     b = {k: (x[x.index <= pd.Timestamp(asof)] if asof else x) for k, x in bars.items()}
     px = b["Close"][b["Close"]["^GSPC"].notna()]
     b = {k: x.reindex(px.index) for k, x in b.items()}
@@ -193,6 +229,9 @@ def card(bars, names, asof=None, earn=None):
     out.append({"layer": "Деньги", "state": ms.iloc[-1], "why": why, "means": f"за неделю в плюс {up}, в минус {dn} из 4 — " + {
         "добавляют": "условия для риска улучшаются почти везде", "забирают": "условия для риска ухудшаются почти везде",
         "нейтрально": "общего притока нет, показатели тянут в разные стороны" if up and dn else "общего сдвига нет"}[ms.iloc[-1]], "changes": [f"на следующей сессии {x}" if not i else x for i, x in enumerate(flip)] + ["состояние меняют три голоса из четырёх"]})
+
+    if x := liquidity_line(liq, day):
+        out[0]["liquidity"] = x
 
     ts, rel, share, n = theme(fill, names["theme"])
     r, c20 = rel.iloc[-1], fill["SMH"].rolling(20).mean().iloc[-1]
@@ -243,7 +282,7 @@ def card(bars, names, asof=None, earn=None):
 def text(d):
     out = [f"СЛОИ · {d['asof'][8:]}.{d['asof'][5:7]}", f"Вывод: {d['reading']}.", d["history"]]
     for i, l in enumerate(d["layers"], 1):
-        out += ["", f"{i}. {l['layer']} — {l['state']}: {l['means']}", *(f"   • {w}" for w in l["why"]), f"   Изменит: {'; '.join(l['changes'])}"]
+        out += ["", f"{i}. {l['layer']} — {l['state']}: {l['means']}", *(f"   • {w}" for w in l["why"]), *([f"   • {l['liquidity']['text']}"] if "liquidity" in l else []), f"   Изменит: {'; '.join(l['changes'])}"]
     out += ["", "4. Бумаги"]
     for s in ("накопление?", "держит после падения, объём обычный", "продажи на объёме", "не ловить падение", "держит у верха"):
         for x in d["stocks"].get(s, [])[:5]:
@@ -276,7 +315,7 @@ def saved():
 
 def compute(asof=None):
     nm = names()
-    return card(load(list(dict.fromkeys([*BASE, *BROAD, *nm["theme"], *nm["watch"]]))), nm, asof, earnings(nm["watch"]))
+    return card(load(list(dict.fromkeys([*BASE, *BROAD, *nm["theme"], *nm["watch"]]))), nm, asof, earnings(nm["watch"]), liquidity())
 
 
 def save(now, calc=compute):
@@ -290,6 +329,7 @@ def save(now, calc=compute):
     SAVED.write_text(json.dumps(d, ensure_ascii=False, indent=1))
     with LOG.open("a") as fh:
         fh.write(json.dumps({"day": day, "reading": d["reading"], **{x["layer"]: x["state"] for x in d["layers"]},
+                             "liquidity": next((x["liquidity"] for x in d["layers"] if "liquidity" in x), None),
                              "stocks": {k: [x["ticker"] for x in v] for k, v in d["stocks"].items()}}, ensure_ascii=False) + "\n")
     return f"{day}: {d['reading']}"
 
