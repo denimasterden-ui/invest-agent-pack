@@ -46,12 +46,18 @@ class Moves(unittest.TestCase):
 
     def test_premarket_block(self):
         board = ["ANT", "QQQ"]
-        with mock.patch.object(pm, "download", return_value=(self.frame(), {}, ["ANT"])):
+        with mock.patch.object(pm, "download", return_value=(self.frame(), {}, ["ANT"])), mock.patch.object(pm.focus, "market", return_value={}):
             b = pm.premarket(board, datetime(2026, 12, 14, 7, 45, tzinfo=pm.ET))
         self.assertEqual([f["ticker"] for f in b["indices"]], ["QQQ"])
         self.assertEqual(b["indices"][0]["name"], pm.FUT["QQQ"])
         self.assertEqual([m["ticker"] for m in b["movers"]], ["ANT"])   # |chg| ≥ 2%
         self.assertEqual((b["focus"], b["source"]), ([], "TradingView; резерв Yahoo: 1 бумаг"))
+
+    def test_market_scan_failure_keeps_the_list_and_says_so(self):
+        with mock.patch.object(pm, "download", return_value=(self.frame(), {}, [])), mock.patch.object(pm.focus, "market", side_effect=OSError("503")):
+            b = pm.premarket(["ANT"], datetime(2026, 12, 14, 7, 45, tzinfo=pm.ET))
+        self.assertEqual([m["ticker"] for m in b["movers"]], ["ANT"])
+        self.assertIn("только твой список", b["source"])
 
 
 class Publish(unittest.TestCase):

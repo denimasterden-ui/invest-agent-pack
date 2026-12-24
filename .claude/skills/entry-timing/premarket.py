@@ -126,15 +126,30 @@ def moves(df, day):
     return out
 
 
+def last_focus(day):
+    """{тикер: причина} из «Куда смотреть» прошлой Сводки."""
+    import patterns
+    old = sorted(p for p in DIR.glob("*.sent") if p.stem < day.isoformat())
+    return patterns.from_text(old[-1].read_text()) if old else {}
+
+
 def premarket(board_tickers, now, digest=()):
-    close, bars, miss = download(list(FUT) + [t for t in board_tickers if t not in FUT])
+    listed, note = set(board_tickers), ""
+    try:
+        info = focus.market(listed)
+    except Exception as e:  # сканер неофициальный: без него — прежний отбор по списку, и это видно в source
+        info, note = {}, f"; весь рынок недоступен ({type(e).__name__}) — только твой список"
+    close, bars, miss = download(list(dict.fromkeys([*FUT, *board_tickers])))
+    if more := [t for t in info if t not in bars]:
+        import tv_bars
+        bars = {**bars, **tv_bars.load(more, "5", 3200, True)}
     m = moves(close, now.date())
     movers = sorted(({"ticker": t, **v} for t, v in m.items() if t not in FUT and abs(v["chg_pct"]) >= MOVER_PCT),
                     key=lambda v: -abs(v["chg_pct"]))
     return {"as_of": now.strftime("%Y-%m-%d %H:%M ET"),
             "indices": [{"ticker": t, "name": n, **m[t]} for t, n in FUT.items() if t in m],
-            "source": "TradingView" + (f"; резерв Yahoo: {len(miss)} бумаг" if miss else ""),
-            "focus": focus.pick(bars, digest, now, names(), set(board_tickers)),
+            "source": "TradingView" + (f"; резерв Yahoo: {len(miss)} бумаг" if miss else "") + note,
+            "focus": focus.pick(bars, digest, now, names(), listed, info, last_focus(now.date())),
             "movers": movers, "movers_rule": f"|изменение| ≥ {MOVER_PCT}% к закрытию основной сессии"}
 
 

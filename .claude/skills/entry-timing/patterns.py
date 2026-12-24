@@ -145,12 +145,15 @@ def end_text(t, e):
 
 
 def from_text(text):
-    """Бумаги блока «КУДА СМОТРЕТЬ» Сводки: {тикер: причина}."""
+    """Бумаги блока «КУДА СМОТРЕТЬ» Сводки: {тикер: причина}. Строка «TICKER цена (…) — причина» или тема: «• причина» и под ней
+    бумаги через « · » без своей причины."""
     m = re.search(r"КУДА СМОТРЕТЬ\s*\n(.*?)(?:\n\s*\n|\Z)", text, re.S)
-    out = {}
+    out, theme = {}, ""
     for line in (m[1].splitlines() if m else []):
-        if x := re.match(r"\s*([A-Z]{1,5})\s+\$?\d[\d.,]*\s*\(.*?\)\s*[—–-]\s*(.+)", line):
-            out[x[1]] = x[2].strip()[:160]
+        if line.lstrip().startswith("•"):
+            theme = line.lstrip(" •").strip()
+        for x in re.finditer(r"(?:^|·)\s*([A-Z]{1,5})\s+\$?\d[\d.,]*\s*\([^)]*\)(?:\s*[—–-]\s*([^·]+))?", line):
+            out[x[1]] = (x[2] or theme).strip()[:160]
     return out
 
 

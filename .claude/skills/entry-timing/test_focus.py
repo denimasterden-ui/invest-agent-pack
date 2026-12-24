@@ -38,6 +38,24 @@ class Focus(unittest.TestCase):
         self.assertEqual([x["ticker"] for x in got[0]["linked"]], ["NVDA"])
         self.assertNotIn("SPY", [x["ticker"] for x in got])            # индексы — не идеи
 
+    def test_quiet_morning_gives_nothing(self):                         # 24.12: никто не двигался, а блок набрал пятёрку
+        items = [{"id": "a", "title": "SpaceX to buy Nvidia chips", "keys": ["SPCX", "NVDA"], "n": 27}]
+        self.assertEqual(focus.pick({"SPCX": bars(100.3, 3e4), "BTC-USD": bars(104.0, 3e4)}, items, NOW), [])
+
+    def test_market_scan_keeps_big_or_listed_common_stocks(self):
+        row = lambda t, chg, vol, cap, ex="NYSE", spec=("common",): {"d": [t, f"{t} Materials Corp Class A", 10.0, chg, vol, cap, "Metals", ex, list(spec)]}
+        raw = {"data": [row("MP", -5.2, 5e5, 7e9), row("CRML", -7.0, 3e5, 7e8), row("TINY", 26, 5e6, 3e8), row("FLAT", .4, 5e6, 7e9), row("THIN", 9, 1e3, 7e9),
+                        row("IMBBY", 6, 5e5, 3e10, "OTC"), row("FHN/PH", -2, 5e5, 9e9), row("PREF", -2, 5e5, 9e9, spec=("preferred",)), row("ADR", 3, 5e5, 9e9, spec=("",))]}
+        got = focus.parse(raw, {"CRML"})
+        self.assertEqual(list(got), ["MP", "CRML", "ADR"])
+        self.assertEqual(got["MP"], {"name": "MP Materials", "industry": "Metals", "cap_bln": 7.0})
+
+    def test_off_list_name_and_yesterday_are_marked(self):
+        items = [{"id": "a", "title": "MP Materials falls on truce", "keys": ["Пошлины"], "n": 3}, {"id": "b", "title": "Tariffs", "keys": ["Пошлины"], "n": 9}]
+        x, = focus.pick({"MP": bars(96.0, 3e4)}, items, NOW, {}, {"KO"}, {"MP": {"name": "MP Materials", "industry": "Metals", "cap_bln": 7.0}}, {"MP": "сделка"})
+        self.assertEqual((x["listed"], x["industry"], x["yesterday"], [h["id"] for h in x["headlines"]]), (False, "Metals", "сделка", ["a"]))
+        self.assertAlmostEqual(x["prev_pct"], -.99, delta=.01)
+
     def test_future_bars_and_thin_volume_ignored(self):
         self.assertAlmostEqual(focus.move(bars(104.0, 3e4), NOW)["rvol"], 30, delta=.1)
         self.assertEqual(focus.pick({"X": bars(104.0, 10.0)}, [], NOW), [])

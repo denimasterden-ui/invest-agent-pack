@@ -72,6 +72,13 @@ class Live(unittest.TestCase):
              "  уровней нет\nNVDA 135.59 (+0.49% до открытия, объём ×0.42 к норме) — та же сделка\n\nМОЯ СТРАТЕГИЯ\nMETA 700 (+1%) — нет")
         self.assertEqual(p.from_text(t), {"SPCX": "SpaceX купит чипов Nvidia", "NVDA": "та же сделка"})
 
+    def test_names_from_themes(self):                               # 24.12: одна причина на несколько бумаг
+        t = ("КУДА СМОТРЕТЬ\n• Редкие земли падают: перемирие США и Китая (Reuters)\n  MP 37.93 (−5.3%, объём ×1.4) · USAR 5.28 (−9.1%, объём ×0.7, не в списке)\n"
+             "XIFR 10.71 (+94.7%, объём ×98) — покупка компании (Reuters)\n\nМОЯ СТРАТЕГИЯ\nMETA 700 (+1%) — нет")
+        why = "Редкие земли падают: перемирие США и Китая (Reuters)"
+        self.assertEqual(p.from_text(t), {"MP": why, "USAR": why, "XIFR": "покупка компании (Reuters)"})
+        self.assertEqual(p.from_text("КУДА СМОТРЕТЬ\nСильных движений до открытия нет.\n\nМОЯ"), {})
+
     def test_one_message_per_ticker_no_repeats_and_nothing_stale(self):
         x, sent = pd.concat([prior(), frame(DAY, UP, DRY)]), []
         p.set_watch({"AAA": "сделка"}, DAY.isoformat())
