@@ -21,7 +21,7 @@ class Health(unittest.TestCase):
             (self.tmp / d).mkdir()
         self.p = unittest.mock.patch.multiple(
             health, REGIME=self.tmp / "regime", NEWS=self.tmp / "news", HERE=self.tmp / "here",
-            HEALTH=self.tmp / "regime/health.jsonl", STATE=self.tmp / "regime/health_state.json",
+            HEALTH=self.tmp / "regime/health.jsonl", PATTERNS=self.tmp / "regime/patterns_state.json", STATE=self.tmp / "regime/health_state.json",
             DELIVERIES=self.tmp / "news/deliveries.jsonl", STATUS=self.tmp / "regime/status.json",
             RUNS=self.tmp / "regime/runs.jsonl", POLL=self.tmp / "news/feedback.poll", LOGS=[self.tmp / "log" / n for n in ("a", "b", "c", "engine")],
             service_active=lambda name: True)
@@ -40,8 +40,13 @@ class Health(unittest.TestCase):
         self.touch("regime/history.jsonl", json.dumps({"ts": "2026-12-15T11:37-05:00"}) + "\n")
         health.DELIVERIES.write_text(json.dumps({"ts": "2026-12-15T16:43+00:00", "how": "claude", "outbox": ["s-1-regime.txt"]}) + "\n")
         t = SESSION.timestamp() - 20
-        self.touch("here/rt_state.json", "{}")
+        self.touch("here/rt_state.json", "{}"), self.touch("regime/patterns_state.json", "{}")
         self.touch("here/quotes.json", json.dumps({"quotes": {"DX-Y.NYB": {"t": t}, "SPY": {"t": t}}}))
+
+    def test_patterns_silence_fails(self):
+        self.healthy()
+        self.touch("regime/patterns_state.json", "{}", at=SESSION - timedelta(minutes=20))
+        self.assertEqual([c[0] for c in health.checks(SESSION, {})], ["паттерны"])
 
     def test_all_fresh_no_fails(self):
         self.healthy()

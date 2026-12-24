@@ -215,6 +215,11 @@ def publish(argv):
         print(run([PY, "news_queue.py", "mark", "--ids", mark]))
     DIR.mkdir(exist_ok=True)
     (DIR / f"{datetime.now(ET).date()}.sent").write_text(text)
+    import patterns                      # бумаги «Куда смотреть» — под наблюдение на день
+    names = patterns.from_text(text)
+    if names:
+        patterns.set_watch(names, datetime.now(ET).date().isoformat())
+    print(f"под наблюдением: {', '.join(names) or 'отбор скрипта'}")
     return 0
 
 

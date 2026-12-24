@@ -25,6 +25,7 @@ HEALTH = REGIME / "health.jsonl"
 STATE = REGIME / "health_state.json"
 STATUS = REGIME / "status.json"
 DELIVERIES = NEWS / "deliveries.jsonl"
+PATTERNS = Path.home() / ".cache" / "invest-regime" / "patterns_state.json"     # наблюдение за утренним списком
 RUNS = Path(os.environ.get("RUNS_FILE", "/opt/invest-runs/runs.jsonl"))          # Claude-раннер: итог каждого запуска
 POLL = Path(os.environ.get("FEEDBACK_FILE", NEWS / "feedback.jsonl")).with_suffix(".poll")   # пульс feedback.py poll
 CARDS = Path(os.environ.get("MVP_CARDS", "/opt/regime-engine/state/cards.jsonl"))   # карточки движка режима
@@ -161,6 +162,9 @@ def checks(now, offsets):
     rt = age_min(HERE / "rt_state.json", now)
     if not service_active("invest-rt-watch") or rt is None or rt > 2:
         out.append(("охрана позиций", "сервис invest-rt-watch не крутится — стопы и тейки в реальном времени не охраняются"))
+    pt = age_min(PATTERNS, now)
+    if "09:50" <= hm <= till("15:58") and (pt is None or pt > 15) and (HERE / "premarket" / f"{now.astimezone(ET).date()}.sent").exists():
+        out.append(("паттерны", "patterns.py tick не отрабатывал больше 15 мин — бумаги утреннего списка без наблюдения"))
     if not service_active("invest-tv-webhook"):
         out.append(("TV-вебхук", "сервис invest-tv-webhook не запущен — алерты TradingView не доходят"))
     bad = [r for r in runs(day) if r.get("rc") != 0]
