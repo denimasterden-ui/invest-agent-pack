@@ -1,0 +1,88 @@
+"""Тесты слоёв рынка — без сети.  Запуск: "$INVEST_PY" .claude/skills/entry-timing/test_layers.py -v"""
+import sys
+import unittest
+from datetime import date
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).parent))
+import layers as L  # noqa: E402
+
+N = 300
+IX = pd.bdate_range(end="2026-12-23", periods=N)
+THEME = ["NVDA", "AVGO", "AMD", "MU"]
+
+
+def noise(seed, scale=.01):
+    return np.random.default_rng(seed).normal(0, scale, N)
+
+
+def bars(**last):
+    """300 сессий шума вокруг постоянной цены; last — {тикер: список последних закрытий}."""
+    base = {"^GSPC": 7000, "SPY": 700, "SMH": 440, "HYG": 76, "IEI": 114, "^VIX": 18, "^TNX": 5, "DX-Y.NYB": 106,
+            **{t: 100 for t in L.BROAD[:40]}, **{t: 100 for t in THEME}}
+    c = pd.DataFrame({t: p * (1 + noise(i)) for i, (t, p) in enumerate(base.items())}, IX)
+    for t, v in last.items():
+        c.loc[IX[-len(v):], t] = v
+    return {"Close": c, "Open": c, "High": c * 1.002, "Low": c * .998, "Volume": pd.DataFrame(1000.0, IX, c.columns)}
+
+
+class Layers(unittest.TestCase):
+    def test_money_needs_three_of_four(self):
+        two = bars(HYG=[76] * 5 + [80], **{"^VIX": [18] * 5 + [13], "^TNX": [5.0] * 6, "DX-Y.NYB": [106.0] * 6, "IEI": [114.0] * 6})
+        self.assertEqual(L.money(two["Close"])[0].iloc[-1], "нейтрально")
+        two["Close"].loc[IX[-1], "^TNX"] = 4.5
+        self.assertEqual(L.money(two["Close"])[0].iloc[-1], "добавляют")
+
+    def test_index_place_and_behaviour(self):
+        s = lambda v: L.index(bars(**{"^GSPC": v})["Close"]).iloc[-1]
+        flat = [7000 + 10 * (k % 2) for k in range(24)]
+        self.assertEqual(s(flat + [7200]).state, "вышел вверх")
+        self.assertEqual(s(flat + [6800]).state, "вышел вниз")
+        self.assertEqual(s([6900, 7400] + [7380, 7390] * 11 + [7395]).state, "держит")
+
+    def test_accumulation_ignores_market_wide_volume_drop(self):
+        rng = np.random.default_rng(3)
+        fall = list(np.linspace(100, 80, 20)) + [80 + x for x in rng.normal(0, .05, 5)]
+        b = bars(AAPL=fall)
+        b["Low"].loc[IX[-5:], "AAPL"] = 79.9
+        b["Low"].loc[IX[-20:-5], "AAPL"] = 79.0
+        st = lambda: L.stocks(*(b[k] for k in ("Open", "High", "Low", "Close", "Volume")), L.BROAD)[0]["AAPL"].iloc[-1]
+        b["Volume"].iloc[-5:] = 500.0                       # праздники: объём упал у всех
+        self.assertEqual(st(), "держит после падения, объём обычный")
+        b["Volume"].loc[IX[-5:], "AAPL"] = 200.0            # упал только у неё
+        self.assertEqual(st(), "накопление?")
+
+    def test_bad_report_flag_needs_miss_and_drop_and_expires(self):
+        b = bars(AAPL=[100.0] * 5 + [88.0] * 5)["Close"]
+        day = IX[-5].date()
+        go = lambda s, d=IX[-1]: L.bad_reports(b, {"AAPL": [(day, s)]}, d)
+        self.assertIn("хуже ожиданий на 7%, упала на 12%", go(-7.0)["AAPL"])
+        self.assertEqual(go(5.0), {})                                       # отчёт хороший
+        self.assertEqual(L.bad_reports(b, {"MSFT": [(day, -7.0)]}, IX[-1]), {})   # падения не было
+        self.assertEqual(L.bad_reports(b, {"AAPL": [(IX[-5].date(), -7.0)]}, IX[-1], keep=3), {})
+
+    def test_card_explains_each_layer_and_every_reading_has_history(self):
+        b, nm = bars(), {"theme": THEME, "watch": ["AAPL", "NVDA"]}
+        d = L.card(b, nm)
+        self.assertEqual([x["layer"] for x in d["layers"]], ["Деньги", "Тема ИИ", "Индекс"])
+        for x in d["layers"]:
+            self.assertTrue(x["why"] and x["changes"] and x["means"])
+        self.assertNotIn("nan", L.text(d))
+        for m in ("добавляют", "нейтрально", "забирают"):
+            for t in ("идут", "стоят", "уходят"):
+                for i in ("вышел вверх", "вышел вниз", "отбит от верха", "отскочил от низа", "держит", "в движении", "поднялся к верху", "упал к низу"):
+                    for p in (.1, .5, .9):
+                        self.assertIn(L.reading(m, t, i, p), L.PAST)
+
+    def test_asof_does_not_see_future(self):
+        b, nm = bars(), {"theme": THEME, "watch": ["AAPL"]}
+        cut = str(IX[-6].date())
+        past = {k: x.iloc[:-5] for k, x in b.items()}
+        self.assertEqual(L.card(b, nm, cut), L.card(past, nm))
+
+
+if __name__ == "__main__":
+    unittest.main()

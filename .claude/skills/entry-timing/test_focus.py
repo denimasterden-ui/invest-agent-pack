@@ -47,6 +47,11 @@ class Focus(unittest.TestCase):
         m = pm.moves(pd.DataFrame({"A": [100.0, 120.0, 101.0]}, index=i), date(2026, 12, 28))
         self.assertEqual((m["A"]["prev_close"], m["A"]["chg_pct"]), (100.0, 1.0))
 
+    def test_evening_open_daily_bar_belongs_to_next_session(self):      # US10Y: свеча «16.12 19:00» — это 17.12
+        t = lambda s: pd.Timestamp(s, tz="America/New_York").timestamp()
+        d = tv_bars.to_frame([[t("2026-12-16 19:00"), 5, 5, 5, 4.99], [t("2026-12-18 09:30"), 5, 5, 5, 4.98]], "1D")
+        self.assertEqual([str(x.date()) for x in d.index], ["2026-12-17", "2026-12-18"])
+
     def test_tv_rows_to_frame(self):
         t = pd.Timestamp("2026-12-23 09:30", tz="America/New_York").timestamp()
         d = tv_bars.to_frame([[t, 1, 2, .5, 1.5, 10], [t, 1, 2, .5, 1.6, 12], [t + 300, 1, 1, 1, 1]], "5")

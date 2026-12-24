@@ -27,7 +27,9 @@ def to_frame(rows, res):
     """[[t, o, h, l, c, v], …] → DataFrame; дневки — дата без времени (в поясе ET), минутки — время начала свечи."""
     d = pd.DataFrame([[*r, 0][:6] for r in rows], columns=["t", *COLS]).drop_duplicates("t", keep="last").sort_values("t")
     idx = pd.to_datetime(d.pop("t"), unit="s", utc=True).dt.tz_convert("America/New_York")
-    d.index = pd.DatetimeIndex(idx.dt.normalize() if res == "1D" else idx, name=None)
+    if res == "1D":      # доллар и ставки: дневная свеча открывается вечером накануне — это уже следующая сессия
+        idx = (idx + pd.to_timedelta((idx.dt.hour >= 17).astype(int), unit="D")).dt.normalize()
+    d.index = pd.DatetimeIndex(idx, name=None)
     return d.astype(float)
 
 
