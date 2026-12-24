@@ -46,11 +46,12 @@ class Moves(unittest.TestCase):
 
     def test_premarket_block(self):
         board = ["ANT", "QQQ"]
-        with mock.patch.object(pm, "download", return_value=self.frame()):
+        with mock.patch.object(pm, "download", return_value=(self.frame(), {}, ["ANT"])):
             b = pm.premarket(board, datetime(2026, 12, 14, 7, 45, tzinfo=pm.ET))
         self.assertEqual([f["ticker"] for f in b["indices"]], ["QQQ"])
         self.assertEqual(b["indices"][0]["name"], pm.FUT["QQQ"])
         self.assertEqual([m["ticker"] for m in b["movers"]], ["ANT"])   # |chg| ≥ 2%
+        self.assertEqual((b["focus"], b["source"]), ([], "TradingView; резерв Yahoo: 1 бумаг"))
 
 
 class Publish(unittest.TestCase):

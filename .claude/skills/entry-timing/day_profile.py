@@ -16,12 +16,16 @@ IV вне торговых часов США неточен (котировки 
 import json
 import math
 import sys
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import tv_bars
 from market_days import at_close, is_open
+from tv_quotes import QUOTES
 
 ET = ZoneInfo("America/New_York")
+MISMATCH = Path.home() / ".cache" / "invest-regime" / "price_mismatch.jsonl"
 
 
 def profile(bars, prev_close, implied_move, iv=None, hv20=None, now=None):
@@ -73,31 +77,58 @@ def hv_ex_gap(closes):
 
 
 def fetch(ticker, now):
-    prev_close, move, iv, hv20, bars = inputs(ticker, now)
-    out = profile(bars, prev_close, move, iv, hv20, now)
+    prev_close, move, iv, hv20, bars, src = inputs(ticker, now)
+    check_close(ticker, prev_close, now)
+    out = {"source": src, **profile(bars, prev_close, move, iv, hv20, now)}
     out["stale_iv"] = not (is_open(now.date()) and "09:30" <= now.strftime("%H:%M") < at_close("16:00", now.date()))
     return out
+
+
+def check_close(ticker, prev_close, now, quotes=None):
+    """Закрытие прошлой сессии против потока TV: расходится больше 0.3% — ошибка вместо неверного процента, запись для health."""
+    if quotes is None:
+        quotes = json.loads(QUOTES.read_text())["quotes"] if QUOTES.exists() else {}
+    q = quotes.get(ticker) or {}
+    if not q.get("price") or q.get("chg_pct") is None or datetime.fromtimestamp(q.get("t", 0), ET).date() != now.date():
+        return
+    stream = q["price"] / (1 + q["chg_pct"] / 100)
+    if abs(prev_close / stream - 1) > 0.003:
+        MISMATCH.parent.mkdir(parents=True, exist_ok=True)
+        with MISMATCH.open("a") as f:
+            f.write(json.dumps({"ts": now.isoformat(timespec="minutes"), "ticker": ticker, "used": prev_close, "stream": round(stream, 2)}) + "\n")
+        raise ValueError(f"закрытие прошлой сессии не сходится: {prev_close:g} против {stream:.2f} в потоке TV")
+
+
+def fill_last_close(daily, day, fetch_m5):
+    """Дневки до day с закрытием именно прошлой сессии. Yahoo отдаёт её пустой или не отдаёт вовсе (23.12: не было строки
+    22.12, SMH показал −4.4% вместо +0.4%) — тогда берём закрытие из 5-минуток; нет и там — ошибка, а не старая цена."""
+    prev = day - timedelta(days=1)
+    while not is_open(prev):
+        prev -= timedelta(days=1)
+    daily = daily[daily.index.date < day].dropna(subset=["Close"]).copy()
+    if daily.index[-1].date() == prev:
+        return daily
+    m5 = fetch_m5()
+    m5.index = m5.index.tz_convert(ET)
+    s = m5[(m5.index.date == prev) & (m5.index.strftime("%H:%M") < at_close("16:00", prev))].Close.dropna()
+    if not len(s):
+        raise ValueError(f"нет закрытия прошлой сессии {prev}")
+    daily.loc[daily.index[-1] + (prev - daily.index[-1].date()), "Close"] = float(s.iloc[-1])
+    return daily
 
 
 def inputs(ticker, now):
     """Сырьё профиля: (вчерашнее закрытие, ожидаемый ход дня, ATM IV, HV20, 5-минутки сегодня). До открытия bars = []."""
     import yfinance as yf
-    t = yf.Ticker(ticker)
-    d = t.history(period="2mo", interval="1d")
+    t = yf.Ticker(ticker)           # опционы — только здесь; цены — TradingView, Yahoo — резерв
     day = now.date()
-    daily = d[d.index.date < day].copy()
-    if math.isnan(daily.Close.iloc[-1]):      # yfinance иногда отдаёт свежую дневную свечу пустой — берём 5-минутки
-        m5 = t.history(period="5d", interval="5m")
-        m5.index = m5.index.tz_convert(ET)
-        last = daily.index[-1].date()
-        s = m5[(m5.index.date == last) & (m5.index.strftime("%H:%M") < "16:00")].Close.dropna()
-        daily.loc[daily.index[-1], "Close"] = float(s.iloc[-1]) if len(s) else float("nan")
-    daily = daily.dropna(subset=["Close"])
-    if daily.index[-1].date() != d[d.index.date < day].index[-1].date():
-        raise ValueError("нет закрытия прошлой сессии")
+    m5, d1 = (tv_bars.load([ticker], res, n).get(ticker) for res, n in (("5", 400), ("1D", 60)))
+    src = "TV" if m5 is not None and d1 is not None else "резерв: Yahoo"
+    d = d1 if src == "TV" else t.history(period="2mo", interval="1d")
+    daily = fill_last_close(d, day, lambda: m5 if src == "TV" else t.history(period="5d", interval="5m"))
     prev_close = float(daily.Close.iloc[-1])
     hv20 = hv_ex_gap([float(x) for x in daily.Close.iloc[-21:]])
-    m = t.history(period="1d", interval="5m")
+    m = m5 if src == "TV" else t.history(period="1d", interval="5m")
     m.index = m.index.tz_convert(ET)
     m = m[(m.index.date == day) & (m.index.strftime("%H:%M") >= "09:30") & (m.index.strftime("%H:%M") < "16:00")]
     bars = [(i.to_pydatetime(), float(r.Open), float(r.High), float(r.Low), float(r.Close), float(r.Volume))
@@ -113,7 +144,7 @@ def inputs(ticker, now):
         days = max((date.fromisoformat(exps[0]) - day).days, 0) + 1
         move = (mid(c) + mid(p)) / math.sqrt(days)
         iv = float((c.impliedVolatility.iloc[0] + p.impliedVolatility.iloc[0]) / 2) or None
-    return prev_close, move, iv, hv20, bars
+    return prev_close, move, iv, hv20, bars, src
 
 
 def main(argv):

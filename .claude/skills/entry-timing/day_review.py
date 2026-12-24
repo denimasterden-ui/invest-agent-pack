@@ -96,7 +96,11 @@ def review(trade, bars, history):
 
 
 def bars_5m(ticker, day):
-    import yfinance as yf
+    import tv_bars
+    x = tv_bars.load([ticker], "5", 6000).get(ticker)
+    if x is not None and len(x := x[x.index.date == day]):
+        return [(i.to_pydatetime(), round(float(r.High), 2), round(float(r.Low), 2), round(float(r.Close), 2)) for i, r in x.iterrows()]
+    import yfinance as yf                       # резерв
     d = yf.Ticker(ticker).history(start=str(day), end=str(date.fromordinal(day.toordinal() + 1)), interval="5m")
     d.index = d.index.tz_convert(ET)
     return [(i.to_pydatetime(), round(float(r.High), 2), round(float(r.Low), 2), round(float(r.Close), 2))

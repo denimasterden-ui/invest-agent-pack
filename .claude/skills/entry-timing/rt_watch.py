@@ -213,7 +213,7 @@ def day_card(t, now, spot, inputs=None):
     if inputs is None:
         import day_profile as dp
         inputs = dp.inputs(t, datetime(day.year, day.month, day.day, 9, 0, tzinfo=ET) if day != et.date() else et)
-    pc, move, iv, hv20, bars = inputs
+    pc, move, iv, hv20, bars = inputs[:5]
     src = "стрэддл"
     if not move:
         move, src = pc * hv20 / 252 ** 0.5, "HV20 — опционов нет"
@@ -289,7 +289,7 @@ def recompute_cards(now=None, watch_path=None):
 def day_ref(t, et):
     """Ожидаемый ход дня для позиции: {pc, move, day} — по ATM-стрэддлу, без опционов — по HV20."""
     import day_profile as dp
-    pc, move, iv, hv20, bars = dp.inputs(t, et)
+    pc, move, iv, hv20, bars = dp.inputs(t, et)[:5]
     return {"pc": pc, "move": round(move or pc * hv20 / 252 ** 0.5, 2), "day": et.date().isoformat()}
 
 
@@ -621,13 +621,16 @@ def fetch_bars(t, day):
     if len(bars) >= 300:                     # почти вся сессия есть
         hi, lo = hl if hl else (max(b[1] for b in bars), min(b[2] for b in bars))
         return {"bars": bars, "hi": hi, "lo": lo, "src": "TV"}
-    import yfinance as yf
-    d = date.fromisoformat(day)
-    m = yf.Ticker(t).history(start=d, end=date.fromordinal(d.toordinal() + 1), interval="5m")
-    m.index = m.index.tz_convert(ET)
+    import tv_bars
+    d, src = date.fromisoformat(day), "TV, 5 мин"
+    m = tv_bars.load([t], "5", 6000).get(t)
+    if m is None or not len(m := m[m.index.date == d]):
+        import yfinance as yf
+        m, src = yf.Ticker(t).history(start=d, end=date.fromordinal(d.toordinal() + 1), interval="5m"), "yfinance"
+        m.index = m.index.tz_convert(ET)
     m = m[(m.index.strftime("%H:%M") >= "09:30") & (m.index.strftime("%H:%M") < "16:00")]
     bars = [(i.to_pydatetime(), float(r.High), float(r.Low), float(r.Close)) for i, r in m.iterrows()]
-    return {"bars": bars, "hi": max(b[1] for b in bars), "lo": min(b[2] for b in bars), "src": "yfinance"} if bars else None
+    return {"bars": bars, "hi": max(b[1] for b in bars), "lo": min(b[2] for b in bars), "src": src} if bars else None
 
 
 def report(days=14, now=None, path=None, fetch=fetch_bars):

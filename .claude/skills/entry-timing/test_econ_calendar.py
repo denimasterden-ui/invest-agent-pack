@@ -50,8 +50,21 @@ class Calendar(unittest.TestCase):
             evs = ec.events(manual, p, minor=True)
             rows = ec.show(evs, datetime(2026, 12, 22, 10, 25, tzinfo=ec.ET))
         self.assertEqual([(r["label"], r["released_min"]) for r in rows], [("Richmond Manufacturing Index", 10), ("PCE", None)])
+        due = lambda h, m: [r["label"] for r in ec.show(evs, datetime(2026, 12, 23, h, m, tzinfo=ec.ET)) if r["due"]]
+        self.assertEqual([due(8, 0), due(9, 43), due(10, 12)], [[], ["PCE"], []])       # первый Пульс берёт всё с утра
         self.assertEqual(rows[0]["data"], [{"title": "Richmond Manufacturing Index", "forecast": "4", "previous": "3"}])
         self.assertEqual([x["title"] for x in rows[1]["data"]], ["Core PCE Price Index m/m", "Durable Goods Orders m/m"])
+
+    def test_whitelist_makes_low_claims_key(self):
+        # 23.12: заявки шли в фиде как Low — второстепенные, ПЕРЕСЧЁТ штаба не запускали; ВВП/PCE/CPI/NFP ключевые всегда
+        feed = [{"title": "Unemployment Claims", "country": "USD", "date": "2026-12-24T08:30:00-05:00", "impact": "Low", "forecast": "190K", "previous": "181K"},
+                {"title": "Final GDP q/q", "country": "USD", "date": "2026-12-23T08:30:00-05:00", "impact": "Medium"},
+                {"title": "New Home Sales", "country": "USD", "date": "2026-12-23T10:00:00-05:00", "impact": "Low", "forecast": "655K"}]
+        ev = {e["label"]: e for e in ec.pick(feed)}
+        self.assertTrue(ev["Unemployment Claims"]["key"])
+        self.assertFalse(ev["Unemployment Claims"]["minor"])
+        self.assertTrue(ev["Final GDP q/q"]["key"])
+        self.assertTrue(ev["New Home Sales"]["minor"])
 
     def test_merge_keeps_past_drops_old(self):
         old = [{"id": "cal-2026-10-01T08:30", "at": "2026-10-01T08:30"}, {"id": "cal-2026-12-10T08:30", "at": "2026-12-10T08:30"}]

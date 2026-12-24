@@ -24,7 +24,7 @@ ET = ZoneInfo("America/New_York")
 FEED = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 CAL = Path(os.environ.get("CALENDAR_FILE", Path.home() / ".cache/invest-regime/calendar.json"))
 KEEP_DAYS = 30
-WHITELIST = ("PMI", "ISM")
+WHITELIST = ("PMI", "ISM", "GDP", "PCE", "CPI", "PPI", "Unemployment Claims", "Non-Farm", "Retail Sales")
 
 
 def pick(feed):
@@ -78,6 +78,7 @@ def show(evs, now, days=2):
             continue
         ago = int((now - at).total_seconds() // 60)
         out.append({"id": e["id"], "at": e["at"], "label": e["label"], "minor": e.get("minor", False),
+                    "due": 0 <= ago <= 60 or (ago >= 0 and at.date() == now.date() and now.strftime("%H:%M") < "10:00"),
                     "status": f"вышло {ago} мин назад" if ago >= 0 else "ждём", "released_min": ago if ago >= 0 else None,
                     "data": e.get("data") or [], "expects": e.get("expects") or {}})
     return out

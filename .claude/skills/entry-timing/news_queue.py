@@ -100,6 +100,16 @@ def stale_minutes(text, now):
     return abs(et.hour * 60 + et.minute - int(m[1]) * 60 - int(m[2]))
 
 
+def due_events(now):
+    """Данные США, о которых Пульс обязан сказать сейчас (23.12 факт PCE в первый Пульс не попал)."""
+    import econ_calendar as ec
+    try:
+        evs = ec.events(json.loads((HERE / "hq.json").read_text())["events"], minor=True)
+        return [e["label"] for e in ec.show(evs, now.astimezone(ec.ET), 0) if e["due"] and e["data"]]
+    except (OSError, ValueError, KeyError):
+        return []
+
+
 def load_env():
     env = HERE / ".env"
     if env.exists():
@@ -149,6 +159,9 @@ def main(argv):
         if (off := stale_minutes(text, now)) > 20:
             print(f"НЕ ОТПРАВЛЕНО: время в шапке расходится с текущим на {off} мин — это старый файл. Запиши новый текст и повтори")
             return 6
+        if text.startswith("📊 Пульс") and "ДАННЫЕ" not in text and (due := due_events(now)):
+            print(f"НЕ ОТПРАВЛЕНО: вышли данные ({'; '.join(due)}), а блока ДАННЫЕ нет. Найди факт (или напиши «факт пока не найден») и повтори")
+            return 7
         names = [n for n in (argv[argv.index("--outbox") + 1].split(",") if "--outbox" in argv else []) if n]
         if names and not any((OUTBOX / Path(n).name).exists() for n in names):   # мак и сервер: публикует первый
             print("слот уже опубликован (файлов ящика нет) — второй раз не отправляю")

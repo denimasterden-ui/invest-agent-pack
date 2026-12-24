@@ -41,5 +41,43 @@ class HV(unittest.TestCase):
         self.assertGreater(raw, 2 * flat)
 
 
+
+class LastClose(unittest.TestCase):
+    def test_missing_or_empty_previous_session_comes_from_minutes(self):      # 23.12.2026: в дневках SMH не было 22.12
+        import pandas as pd
+        from datetime import date
+        m5 = pd.DataFrame({"Close": [440.0, 443.85, 500.0]},
+                          index=pd.to_datetime(["2026-12-22 15:50", "2026-12-22 15:55", "2026-12-23 09:35"]).tz_localize(dp.ET))
+        for rows in ({"2026-12-18": 470.6, "2026-12-21": 465.93}, {"2026-12-21": 465.93, "2026-12-22": float("nan")}):
+            d = pd.DataFrame({"Close": rows.values()}, index=pd.to_datetime(list(rows)).tz_localize(dp.ET))
+            got = dp.fill_last_close(d, date(2026, 12, 23), lambda: m5)
+            self.assertEqual((float(got.Close.iloc[-1]), str(got.index[-1].date())), (443.85, "2026-12-22"))
+        with self.assertRaises(ValueError):
+            dp.fill_last_close(d, date(2026, 12, 23), lambda: m5.iloc[2:])
+
+    def test_holiday_is_not_previous_session(self):
+        import pandas as pd
+        from datetime import date
+        d = pd.DataFrame({"Close": [450.0]}, index=pd.to_datetime(["2026-12-24"]).tz_localize(dp.ET))
+        self.assertEqual(float(dp.fill_last_close(d, date(2026, 12, 28), None).Close.iloc[-1]), 450.0)
+
+
+
+class CheckClose(unittest.TestCase):
+    def test_wrong_previous_close_is_error_not_percent(self):       # 23.12: SMH сравнили с 465.93 вместо 443.85
+        import json
+        import tempfile
+        from unittest import mock
+        now = datetime(2026, 12, 23, 13, 12, tzinfo=dp.ET)
+        q = {"SMH": {"price": 445.58, "chg_pct": 0.39, "t": now.timestamp() - 5}}
+        with mock.patch.object(dp, "MISMATCH", Path(tempfile.mkdtemp()) / "m.jsonl"):
+            dp.check_close("SMH", 443.85, now, q)
+            self.assertFalse(dp.MISMATCH.exists())
+            with self.assertRaises(ValueError):
+                dp.check_close("SMH", 465.93, now, q)
+            self.assertEqual(json.loads(dp.MISMATCH.read_text())["ticker"], "SMH")
+            dp.check_close("SMH", 465.93, now, {"SMH": {**q["SMH"], "t": now.timestamp() - 86400}})    # вчерашний поток — не судья
+
+
 if __name__ == "__main__":
     unittest.main()

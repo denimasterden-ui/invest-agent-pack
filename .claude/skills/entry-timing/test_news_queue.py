@@ -36,6 +36,17 @@ class Queue(unittest.TestCase):
                           story("Stale", ["a", "b"], seen="2026-11-30T10:00+00:00")], BOARD, NOW, 18)
         self.assertEqual([r["title"] for r in rows], ["Wide"])
 
+    def test_released_data_must_be_in_pulse(self):
+        import io
+        now = datetime(2026, 12, 23, 14, 43, tzinfo=timezone.utc)
+        text = "📊 Пульс 09:43 ET · 21:43 +07\nБез изменений"
+        clock = unittest.mock.Mock(wraps=datetime, now=lambda tz=None: now)
+        with unittest.mock.patch.object(nq, "due_events", lambda n: ["PCE"]), unittest.mock.patch.object(nq, "datetime", clock):
+            with unittest.mock.patch.object(sys, "stdin", io.StringIO(text)):
+                self.assertEqual(nq.main(["publish", "--dry"]), 7)
+            with unittest.mock.patch.object(sys, "stdin", io.StringIO(text + "\nДАННЫЕ\nPCE: 0.2%")):
+                self.assertEqual(nq.main(["publish", "--dry"]), 0)
+
     def test_old_pulse_text_is_refused(self):
         now = datetime(2026, 12, 22, 21, 13, tzinfo=timezone.utc)      # 16:13 ET
         self.assertEqual(nq.stale_minutes("📊 Пульс 11:12 ET · 23:12 +07\n…", now), 301)

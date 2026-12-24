@@ -180,6 +180,14 @@ def checks(now, offsets):
     return [c for c in out if c]
 
 
+def price_mismatch(day):
+    """Предупреждение: сегодня закрытие прошлой сессии из свечей не сошлось с потоком TV (day_profile.check_close)."""
+    f = Path.home() / ".cache" / "invest-regime" / "price_mismatch.jsonl"
+    rows = [json.loads(x) for x in f.read_text().splitlines() if x.strip()] if f.exists() else []
+    bad = sorted({r["ticker"] for r in rows if r["ts"][:10] == day.isoformat()})
+    return f"закрытие прошлой сессии не сошлось с TradingView: {', '.join(bad)} — в Пульс не попало" if bad else None
+
+
 def status(now=None):
     """Сквозной статус цепочки: данные → сторожа → Claude-задачи → доставка → Ретро. fail — то же, что даёт алерт."""
     now = now or datetime.now(timezone.utc)
@@ -207,6 +215,7 @@ def status(now=None):
         ("Пульс", 2, ("Пульс", "качество Пульса"), last(pulse),
          f"сегодня без Claude {rep['pulse']['server']} из {rep['pulse']['server'] + rep['pulse']['claude']}"
          if rep["pulse"]["server"] else None),
+        ("Цены дня", 2, None, None, price_mismatch(day)),
         ("Итог дня", 8, None, last(itog),                      # первый запуск 23.12: пока записей нет — молчим
          "не было больше 30 ч" if itog and is_open(day - timedelta(days=1)) and
                                     (now - datetime.fromisoformat(itog[-1]["ts"])).total_seconds() > 30 * 3600 else None),

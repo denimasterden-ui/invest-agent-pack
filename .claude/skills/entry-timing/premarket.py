@@ -12,13 +12,15 @@
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from market_days import is_open
+import focus
+from market_days import at_close, is_open
 
 HERE = Path(__file__).parent
 DIR = HERE / "premarket"
@@ -87,16 +89,33 @@ MOVER_PCT = 2.0
 
 
 def download(tickers):
-    import yfinance as yf
-    d = yf.download(tickers, period="5d", interval="5m", prepost=True, progress=False, auto_adjust=False)["Close"]
-    d.index = d.index.tz_convert(ET)
-    return d
+    """Свечи 5 минут с премаркетом: (закрытия таблицей, {тикер: свечи TV}, [тикеры из резерва Yahoo])."""
+    import pandas as pd
+    import tv_bars
+    bars = tv_bars.load(tickers, "5", 3200, True)      # ~16 сессий с премаркетом: норма объёма и сигма для focus.py
+    miss = [t for t in tickers if t not in bars]
+    close = pd.DataFrame({t: x.Close for t, x in bars.items()})
+    if miss:
+        import yfinance as yf
+        d = yf.download(miss, period="5d", interval="5m", prepost=True, progress=False, auto_adjust=False)["Close"]
+        d.index = d.index.tz_convert(ET)
+        close = d if close.empty else close.join(d, how="outer")
+    return close, bars, miss
+
+
+def names():
+    """Имена компаний из запросов ленты: {"NVDA": ["Nvidia"], …}."""
+    w = json.loads((HERE / "news_watch.json").read_text())["tickers"]
+    return {t: re.findall(r'"([^"]+)"', " ".join(q)) for t, q in w.items()}
 
 
 def moves(df, day):
     """{ticker: last, prev_close (последний бар основной сессии до day), chg_pct, at}; нет данных — пропуск."""
     out = {}
-    prev = df[(df.index.date < day) & (df.index.time < time(16, 0))]
+    last_day = day - timedelta(days=1)
+    while not is_open(last_day):
+        last_day -= timedelta(days=1)
+    prev = df[(df.index.date == last_day) & (df.index.time < time.fromisoformat(at_close("16:00", last_day)))]
     for t in df.columns:
         s, p = df[t].dropna(), prev[t].dropna()
         if s.empty or p.empty:
@@ -107,12 +126,15 @@ def moves(df, day):
     return out
 
 
-def premarket(board_tickers, now):
-    m = moves(download(list(FUT) + [t for t in board_tickers if t not in FUT]), now.date())
+def premarket(board_tickers, now, digest=()):
+    close, bars, miss = download(list(FUT) + [t for t in board_tickers if t not in FUT])
+    m = moves(close, now.date())
     movers = sorted(({"ticker": t, **v} for t, v in m.items() if t not in FUT and abs(v["chg_pct"]) >= MOVER_PCT),
                     key=lambda v: -abs(v["chg_pct"]))
     return {"as_of": now.strftime("%Y-%m-%d %H:%M ET"),
             "indices": [{"ticker": t, "name": n, **m[t]} for t, n in FUT.items() if t in m],
+            "source": "TradingView" + (f"; резерв Yahoo: {len(miss)} бумаг" if miss else ""),
+            "focus": focus.pick(bars, digest, now, names(), set(board_tickers)),
             "movers": movers, "movers_rule": f"|изменение| ≥ {MOVER_PCT}% к закрытию основной сессии"}
 
 
@@ -129,14 +151,15 @@ def collect(force=False):
         pos = positions()
     except Exception as e:  # позиции — не повод остаться без снимка
         pos = {"error": f"{type(e).__name__}: {e}"}
+    digest = as_json(run([PY, "news_queue.py", "digest", "66" if now.weekday() == 0 else "18"]))
     try:
-        pre = premarket([r["ticker"] for r in board.get("tickers", [])], now)
+        pre = premarket([r["ticker"] for r in board.get("tickers", [])], now, digest.get("items", []))
     except Exception as e:  # премаркет — тоже не повод остаться без снимка
         pre = {"error": f"{type(e).__name__}: {e}"}
     snap = {
         "collected_at": now.isoformat(timespec="minutes"),
         "digest_hours": 66 if now.weekday() == 0 else 18,
-        "digest": as_json(run([PY, "news_queue.py", "digest", "66" if now.weekday() == 0 else "18"])),
+        "digest": digest,
         "pending": as_json(run([PY, "news_queue.py", "pending"])),
         "board": {"as_of": board.get("as_of"),
                   "tickers": [{k: r.get(k) for k in ("ticker", "group", "signal_label", "base_label")}
