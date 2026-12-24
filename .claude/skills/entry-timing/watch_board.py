@@ -197,8 +197,10 @@ def main():
                       | {t for ts in groups.values() for t in ts}) - set(moex))
     raw = yf.download(tickers, period="5d", interval="1d", progress=False, auto_adjust=False, group_by="ticker")
     price, chg = moex_prices(moex)
+    import tv_bars
     from tv_quotes import overlay
     daily = {t: raw[t] for t in tickers if t in raw.columns.get_level_values(0)}
+    tv_bars.swap(daily, 8, adj="splits")   # 23.12: Yahoo не отдал 22.12 — MU показала −3.7% вместо −0.4%
     overlay(daily)   # последняя цена из TradingView: пустая дневная свеча Yahoo (15.12: 69 бумаг на закрытии 14.12)
     for t in tickers:
         c = daily[t]["Close"].dropna() if t in daily else []

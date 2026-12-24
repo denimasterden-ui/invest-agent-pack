@@ -1,7 +1,6 @@
 """Тесты слоёв рынка — без сети.  Запуск: "$INVEST_PY" .claude/skills/entry-timing/test_layers.py -v"""
 import sys
 import unittest
-from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -76,6 +75,21 @@ class Layers(unittest.TestCase):
                 for i in ("вышел вверх", "вышел вниз", "отбит от верха", "отскочил от низа", "держит", "в движении", "поднялся к верху", "упал к низу"):
                     for p in (.1, .5, .9):
                         self.assertIn(L.reading(m, t, i, p), L.PAST)
+
+    def test_save_once_per_session_and_only_after_close(self):
+        import tempfile
+        from datetime import datetime
+        from unittest import mock
+        at = lambda d, h, m: datetime(2026, 12, d, h, m)
+        self.assertEqual([str(L.last_session(at(*x))) for x in ((23, 16, 5), (23, 16, 10), (24, 13, 15), (28, 9, 0))],
+                         ["2026-12-22", "2026-12-23", "2026-12-24", "2026-12-24"])       # 24.12 до 13:00, 25.12 закрыто
+        d, calls = Path(tempfile.mkdtemp()), []
+        calc = lambda day: calls.append(day) or {"asof": day, "reading": "x", "layers": [], "stocks": {}}
+        with mock.patch.multiple(L, CACHE=d, SAVED=d / "s", LOG=d / "l"):
+            L.save(at(23, 16, 30), calc), L.save(at(23, 17, 30), calc)
+            self.assertEqual((calls, len(L.LOG.read_text().splitlines())), (["2026-12-23"], 1))
+            with self.assertRaises(SystemExit):                                # свечей новой сессии ещё нет — старое не подменяем
+                L.save(at(24, 13, 30), lambda day: {"asof": "2026-12-23"})
 
     def test_asof_does_not_see_future(self):
         b, nm = bars(), {"theme": THEME, "watch": ["AAPL"]}

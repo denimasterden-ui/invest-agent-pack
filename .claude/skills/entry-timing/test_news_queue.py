@@ -47,6 +47,15 @@ class Queue(unittest.TestCase):
             with unittest.mock.patch.object(sys, "stdin", io.StringIO(text + "\nДАННЫЕ\nPCE: 0.2%")):
                 self.assertEqual(nq.main(["publish", "--dry"]), 0)
 
+    def test_long_text_is_split_by_blocks_and_nothing_is_lost(self):
+        text = "\n\n".join(f"БЛОК {k}\n" + "x" * 900 for k in range(6))
+        got = nq.parts(text)
+        self.assertEqual(len(got), 2)
+        self.assertTrue(all(len(p) <= 4000 and p.startswith("БЛОК") for p in got))
+        self.assertEqual("\n\n".join(got), text)
+        self.assertEqual("".join(nq.parts("y" * 9000)), "y" * 9000)
+        self.assertEqual(nq.parts("коротко"), ["коротко"])
+
     def test_old_pulse_text_is_refused(self):
         now = datetime(2026, 12, 22, 21, 13, tzinfo=timezone.utc)      # 16:13 ET
         self.assertEqual(nq.stale_minutes("📊 Пульс 11:12 ET · 23:12 +07\n…", now), 301)

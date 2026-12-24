@@ -73,12 +73,30 @@ def stale_outbox(now, minutes):
     return [f for f in sorted(OUTBOX.glob("*.txt")) if f.stat().st_mtime < cutoff]
 
 
+def parts(text, limit=4000):
+    """Длинный текст → части не длиннее limit, по границам блоков: Telegram режет хвост молча (24.12 — Итог дня на 4800 знаков)."""
+    out = [""]
+    for block in text.split("\n\n"):
+        for piece in [block[i:i + limit] for i in range(0, len(block), limit)] or [""]:
+            if out[-1] and len(out[-1]) + 2 + len(piece) > limit:
+                out.append(piece)
+            else:
+                out[-1] = f"{out[-1]}\n\n{piece}" if out[-1] else piece
+    return out
+
+
 def send(text, silent=False):
+    head, *rest = parts(text)
+    if rest:                                  # продолжение — без второго звука
+        send(head, silent)
+        for p in rest:
+            send(p, True)
+        return
     token, chat = os.environ.get("TG_BOT_TOKEN"), os.environ.get("TG_CHAT_ID")
     if not (token and chat):
         raise SystemExit("нет TG_BOT_TOKEN/TG_CHAT_ID")
     urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage",
-                           urllib.parse.urlencode({"chat_id": chat, "text": text[:4000],
+                           urllib.parse.urlencode({"chat_id": chat, "text": text,
                                                    "disable_web_page_preview": "true",
                                                    "disable_notification": "true" if silent else "false"}).encode(),
                            timeout=15)

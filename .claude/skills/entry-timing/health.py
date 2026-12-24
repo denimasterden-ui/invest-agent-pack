@@ -15,7 +15,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from market_days import at_close, is_open
+from market_days import last_session, at_close, is_open
 
 ET = ZoneInfo("America/New_York")
 HERE = Path(__file__).parent
@@ -25,6 +25,7 @@ HEALTH = REGIME / "health.jsonl"
 STATE = REGIME / "health_state.json"
 STATUS = REGIME / "status.json"
 DELIVERIES = NEWS / "deliveries.jsonl"
+LAYERS = Path.home() / ".cache" / "invest-regime" / "layers.json"
 PATTERNS = Path.home() / ".cache" / "invest-regime" / "patterns_state.json"     # наблюдение за утренним списком
 RUNS = Path(os.environ.get("RUNS_FILE", "/opt/invest-runs/runs.jsonl"))          # Claude-раннер: итог каждого запуска
 POLL = Path(os.environ.get("FEEDBACK_FILE", NEWS / "feedback.jsonl")).with_suffix(".poll")   # пульс feedback.py poll
@@ -184,6 +185,13 @@ def checks(now, offsets):
     return [c for c in out if c]
 
 
+def layers_late(now):
+    """Предупреждение: слои не посчитаны за последнюю завершённую сессию (cron layers.py save)."""
+    d = json.loads(LAYERS.read_text()).get("asof") if LAYERS.exists() else None
+    want = last_session(now.astimezone(ET) - timedelta(minutes=20)).isoformat()
+    return None if d and d >= want else f"слои посчитаны за {d}, нужна сессия {want}"
+
+
 def price_mismatch(day):
     """Предупреждение: сегодня закрытие прошлой сессии из свечей не сошлось с потоком TV (day_profile.check_close)."""
     f = Path.home() / ".cache" / "invest-regime" / "price_mismatch.jsonl"
@@ -220,6 +228,7 @@ def status(now=None):
          f"сегодня без Claude {rep['pulse']['server']} из {rep['pulse']['server'] + rep['pulse']['claude']}"
          if rep["pulse"]["server"] else None),
         ("Цены дня", 2, None, None, price_mismatch(day)),
+        ("Слои рынка", 3, None, mtime(LAYERS), layers_late(now)),
         ("Итог дня", 8, None, last(itog),                      # первый запуск 23.12: пока записей нет — молчим
          "не было больше 30 ч" if itog and is_open(day - timedelta(days=1)) and
                                     (now - datetime.fromisoformat(itog[-1]["ts"])).total_seconds() > 30 * 3600 else None),

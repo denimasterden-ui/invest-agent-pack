@@ -33,7 +33,7 @@ def to_frame(rows, res):
     return d.astype(float)
 
 
-async def _worker(queue, out, res, n, ext):
+async def _worker(queue, out, res, n, ext, adj):
     """Одно соединение: бумаги по очереди, у каждой своя chart-сессия."""
     import websockets
     async with websockets.connect(URL, additional_headers={"Origin": "https://www.tradingview.com"},
@@ -42,7 +42,7 @@ async def _worker(queue, out, res, n, ext):
         while not queue.empty():
             t, sym = queue.get_nowait()
             cs = "cs_" + "".join(random.choices(string.ascii_lowercase, k=12))
-            spec = {"symbol": sym, "adjustment": "splits", **({"session": "extended"} if ext else {})}
+            spec = {"symbol": sym, "adjustment": adj, **({"session": "extended"} if ext else {})}
             for m, p in (("chart_create_session", [cs, ""]), ("resolve_symbol", [cs, "s1", "=" + json.dumps(spec)]),
                          ("create_series", [cs, "b1", "b1", "s1", res, n, ""])):
                 await ws.send(frame(m, p))
@@ -65,18 +65,37 @@ async def _worker(queue, out, res, n, ext):
                 out[t] = to_frame(rows, res)
 
 
-async def _load(tickers, res, n, ext):
+async def _load(tickers, res, n, ext, adj):
     queue, out = asyncio.Queue(), {}
     for t in dict.fromkeys(tickers):
         if s := tv_symbol(t):
             queue.put_nowait((t, s.replace("-", ".")))
-    await asyncio.gather(*(_worker(queue, out, res, n, ext) for _ in range(min(WORKERS, queue.qsize()))), return_exceptions=True)
+    await asyncio.gather(*(_worker(queue, out, res, n, ext, adj) for _ in range(min(WORKERS, queue.qsize()))), return_exceptions=True)
     return out
 
 
-def load(tickers, res="5", n=400, ext=False):
+def load(tickers, res="5", n=400, ext=False, adj="splits"):
     """Бумаги, по которым TV ответил; остальных в словаре нет — это не ошибка, а повод взять резерв."""
-    return asyncio.run(_load(tickers, res, n, ext))
+    return asyncio.run(_load(tickers, res, n, ext, adj))
+
+
+def swap(d, n, adj="dividends"):
+    """Дневки Yahoo {тикер: DataFrame} → TradingView на месте; чего TV не дал — остаётся Yahoo. Возвращает заменённые тикеры.
+    adj="dividends" — как history() Yahoo (с поправкой на дивиденды), "splits" — как download(auto_adjust=False).
+    23.12: Yahoo не отдал день 22.12, и «10 дней» с «вчера» сдвинулись на сессию."""
+    done = []
+    for t, x in load(list(d), "1D", n, adj=adj).items():
+        old = d[t]
+        if len(x) < min(n, len(old)) * .9:               # у TV короче история — средние посчитались бы иначе
+            continue
+        if old.index.tz is None:
+            x = x.tz_localize(None)
+        if "Dividends" in old:
+            div = old["Dividends"][old["Dividends"] > 0]
+            x["Dividends"] = [float(div[div.index.strftime("%Y-%m-%d") == f"{i:%Y-%m-%d}"].sum()) for i in x.index]
+        d[t] = x
+        done.append(t)
+    return done
 
 
 if __name__ == "__main__":

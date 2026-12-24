@@ -246,6 +246,10 @@ def main():
     for t in T:  # свежий листинг (ANT): Yahoo отдаёт только 1d/5d
         if d[t].empty:
             d[t] = yf.Ticker(t).history(period="5d").dropna(subset=["Close"])
+    import tv_bars
+    fresh = tv_bars.swap(d, 252)      # дневки TradingView; Yahoo — резерв (24.12)
+    if len(fresh) < len(T):
+        print(f"дневки из резерва Yahoo: {', '.join(t for t in T if t not in fresh)}", file=sys.stderr)
     tv = tv_overlay(d)   # последняя цена из TradingView (пустая дневная свеча Yahoo, лаг)
     if tv:
         print(f"TV: последняя цена от TradingView — {len(tv)} тикеров", file=sys.stderr)

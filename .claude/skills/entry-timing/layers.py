@@ -1,6 +1,8 @@
 """Слои рынка: деньги → тема ИИ → индекс → бумага (без LLM). У каждого слоя — состояние, почему и какой уровень его изменит.
 
-  python layers.py [--asof 2026-12-23] [--text]      # JSON или готовый текст; бумаги — watchlist.json
+  python layers.py [--asof 2026-12-23] [--text]      # посчитать: JSON или готовый текст; бумаги — watchlist.json
+  python layers.py save      # cron после закрытия: посчитать, сохранить и дописать в журнал
+  python layers.py show      # последний сохранённый расчёт — для Сводки и Итога дня
 
 Состояние описывает, что есть, и ничего не обещает: различает ли оно будущее, показывает журнал и проверка на истории.
 Всё считается по дневкам целыми рядами, поэтому сегодня, повтор и история — один и тот же код.
@@ -8,15 +10,20 @@
 """
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 
 from focus import ETF
+from market_days import last_session
 from market_picture import EDGE, WIN, third
 
 HERE = Path(__file__).resolve().parent
+CACHE = Path.home() / ".cache" / "invest-regime"
+SAVED, LOG = CACHE / "layers.json", CACHE / "layers_log.jsonl"
 WEEK, NOISE = 5, .5             # срок голосования и порог шума в σ недельных изменений
 BROAD = ("AAPL MSFT NVDA AMZN GOOGL META AVGO JPM LLY V MA UNH XOM COST WMT PG JNJ HD ORCL BAC ABBV KO NFLX CVX CRM AMD TMO PEP LIN MCD CSCO ACN "
          "ABT WFC ADBE TXN QCOM DHR INTU GE CAT AMAT VZ PFE IBM CMCSA DIS PM NEE UNP RTX LOW SPGI HON GS AMGN T COP BKNG MS AXP ISRG SYK BLK ELV "
@@ -263,8 +270,39 @@ def names():
     return {"theme": ai, "watch": list(dict.fromkeys(t for v in g.values() for t in v if t not in ETF and t.isalpha()))}
 
 
-if __name__ == "__main__":
-    asof = sys.argv[sys.argv.index("--asof") + 1] if "--asof" in sys.argv else None
+def saved():
+    return json.loads(SAVED.read_text()) if SAVED.exists() else {}
+
+
+def compute(asof=None):
     nm = names()
-    d = card(load(list(dict.fromkeys([*BASE, *BROAD, *nm["theme"], *nm["watch"]]))), nm, asof, earnings(nm["watch"]))
+    return card(load(list(dict.fromkeys([*BASE, *BROAD, *nm["theme"], *nm["watch"]]))), nm, asof, earnings(nm["watch"]))
+
+
+def save(now, calc=compute):
+    day = last_session(now).isoformat()
+    if saved().get("asof") == day:
+        return f"{day}: уже посчитано"
+    d = calc(day)
+    if d["asof"] != day:
+        raise SystemExit(f"свечи S&P только до {d['asof']}, нужна сессия {day}")
+    CACHE.mkdir(parents=True, exist_ok=True)
+    SAVED.write_text(json.dumps(d, ensure_ascii=False, indent=1))
+    with LOG.open("a") as fh:
+        fh.write(json.dumps({"day": day, "reading": d["reading"], **{x["layer"]: x["state"] for x in d["layers"]},
+                             "stocks": {k: [x["ticker"] for x in v] for k, v in d["stocks"].items()}}, ensure_ascii=False) + "\n")
+    return f"{day}: {d['reading']}"
+
+
+if __name__ == "__main__":
+    now = datetime.now(ZoneInfo("America/New_York"))
+    if sys.argv[1:2] == ["save"]:
+        print(save(now))
+        sys.exit(0)
+    if sys.argv[1:2] == ["show"]:
+        d, day = saved(), last_session(now).isoformat()
+        print(json.dumps({**d, "stale": None if d.get("asof") == day else f"расчёт за {d.get('asof')}, а последняя сессия {day}"}, ensure_ascii=False, indent=1))
+        sys.exit(0)
+    asof = sys.argv[sys.argv.index("--asof") + 1] if "--asof" in sys.argv else None
+    d = compute(asof)
     print(text(d) if "--text" in sys.argv else json.dumps(d, ensure_ascii=False, indent=1))

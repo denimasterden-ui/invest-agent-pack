@@ -31,6 +31,16 @@ def next_open(d):
     return d
 
 
+def last_session(now):
+    """Последняя завершённая сессия (через 10 минут после закрытия)."""
+    d = now.date()
+    if not (is_open(d) and f"{now:%H:%M}" >= at_close("16:10", d)):
+        d -= timedelta(days=1)
+        while not is_open(d):
+            d -= timedelta(days=1)
+    return d
+
+
 if __name__ == "__main__":
     today = datetime.now(ZoneInfo("America/New_York")).date()
     print(at_close("16:00", today).replace(":", "") if is_open(today) else "closed")

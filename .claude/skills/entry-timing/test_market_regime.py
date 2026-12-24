@@ -68,7 +68,7 @@ class Base(unittest.TestCase):
         if revenue is not None:
             revenue_file.write_text(json.dumps(revenue, ensure_ascii=False))
         buf = io.StringIO()
-        with mock.patch.object(mr.yf, "Ticker", FakeTicker), \
+        with mock.patch.object(mr.yf, "Ticker", FakeTicker), mock.patch("tv_bars.load", lambda *a, **k: {}), \
                 mock.patch.object(mr, "STATE", tmp / "state.json"), \
                 mock.patch.object(mr, "JOURNAL", tmp / "journal.md"), \
                 mock.patch.object(mr, "HISTORY", tmp / "history.jsonl"), \

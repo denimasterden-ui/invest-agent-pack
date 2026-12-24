@@ -52,6 +52,17 @@ class Focus(unittest.TestCase):
         d = tv_bars.to_frame([[t("2026-12-16 19:00"), 5, 5, 5, 4.99], [t("2026-12-18 09:30"), 5, 5, 5, 4.98]], "1D")
         self.assertEqual([str(x.date()) for x in d.index], ["2026-12-17", "2026-12-18"])
 
+    def test_swap_fills_lost_session_keeps_dividends_and_short_history(self):     # 23.12: в Yahoo не было 22.12
+        from unittest import mock
+        ix = lambda *d: pd.DatetimeIndex([f"2026-12-{x}" for x in d]).tz_localize("America/New_York")
+        yh = pd.DataFrame({"Close": [1.0, 3.0], "Dividends": [.4, 0.0]}, index=ix(21, 23))
+        tv = pd.DataFrame({"Close": [1.0, 2.0, 3.0]}, index=ix(21, 22, 23))
+        d = {"HYG": yh, "ANT": pd.concat([yh] * 5), "0001.HK": yh}
+        with mock.patch.object(tv_bars, "load", lambda ts, *a, **k: {"HYG": tv, "ANT": tv}):
+            self.assertEqual(tv_bars.swap(d, 252), ["HYG"])
+        self.assertEqual((list(d["HYG"].Close), list(d["HYG"].Dividends)), ([1, 2, 3], [.4, 0, 0]))
+        self.assertIs(d["0001.HK"], yh)
+
     def test_tv_rows_to_frame(self):
         t = pd.Timestamp("2026-12-23 09:30", tz="America/New_York").timestamp()
         d = tv_bars.to_frame([[t, 1, 2, .5, 1.5, 10], [t, 1, 2, .5, 1.6, 12], [t + 300, 1, 1, 1, 1]], "5")
