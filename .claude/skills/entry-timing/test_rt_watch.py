@@ -44,8 +44,97 @@ class Commands(unittest.TestCase):
         self.assertIsNone(self.h("думаю закрыть xyz до отчёта"))
         self.assertIn("👀 Присмотр BTC-USD", self.h("смотрю btc-usd зона 40000-41000", Q(**{"BTC-USD": 42000.0}))[0])
 
+    def pos(self):
+        return json.loads(self.w.read_text())["positions"][0]
+
+    def test_stop_moves_only_the_stop(self):
+        self.h("взял XYZ 105C 16.01 x2 @3.20 стоп 97 тейк 104")
+        was = self.pos()
+        reply, trade = self.h("стоп XYZ 99.5")
+        self.assertEqual((reply, trade), ("🛡 XYZ 105C 16.01 ×2: стоп 97 → 99.5 · бумага 100 · вход прежний @3.2", None))
+        now = self.pos()
+        self.assertTrue(now.pop("stop_set"))
+        self.assertEqual(now, {**was, "stop": 99.5})
+        self.assertIn("✗ XYZ 100: стоп должен быть ниже цены", self.h("стоп XYZ 101")[0])
+        self.assertEqual(self.h("стоп ABC 5")[0], "✗ ABC: позиции на охране нет")
+        self.assertEqual(self.pos()["stop"], 99.5)
+
+    def test_put_stop_is_above_price(self):
+        self.h("взял XYZ 95P 16.01 x1 @2 стоп 103")
+        self.assertIn("✗", self.h("стоп XYZ 99")[0])
+        self.assertIn("стоп 103 → 101", self.h("стоп XYZ 101")[0])
+
+    def test_second_take_is_refused(self):
+        self.h("взял XYZ x10 @100 стоп 97 тейк 104")
+        was = self.w.read_text()
+        reply, trade = self.h("взял XYZ x5 @101 стоп 98")
+        self.assertIsNone(trade)
+        self.assertTrue(reply.startswith("✗ XYZ уже на охране: акции ×10 @100, стоп 97"))
+        self.assertIn("стоп XYZ ЦЕНА", reply)
+        self.assertEqual(self.w.read_text(), was)
+
+    def test_partial_close_then_rest(self):
+        self.h("взял XYZ 105C 16.01 x5 @3 стоп 97 тейк 104")
+        reply, trade = self.h("закрыл XYZ 3 @4.40")
+        self.assertEqual(reply, "✅ XYZ: закрыл 3 из 5 @4.4 · P/L +420$ · на охране ×2, стоп 97")
+        self.assertEqual([(x["qty"], x["price"]) for x in trade["exits"]], [(3, 4.4)])
+        self.assertNotIn("exit", trade)
+        self.assertEqual(self.pos()["qty"], 2)
+        self.assertIn("нужна цена", self.h("закрыл XYZ 1")[0])
+        reply, trade = self.h("закрыл XYZ @2.40")
+        self.assertEqual(reply, "✅ Снял с охраны XYZ · P/L +300$ за всю позицию")          # 3×1.40 − 2×0.60
+        self.assertEqual((trade["exit"]["price"], [x["qty"] for x in trade["exits"]]), (3.6, [3, 2]))
+        self.assertEqual(json.loads(self.w.read_text())["positions"], [])
+
+    def test_partial_not_less_than_rest_closes_all(self):
+        self.h("взял XYZ x10 @100 стоп 97")
+        reply, trade = self.h("закрыл XYZ 10 @102")
+        self.assertEqual((reply, trade["exit"]["price"]), ("✅ Снял с охраны XYZ · P/L +20$", 102.0))
+        self.h("взял XYZ x10 @100 стоп 97")
+        self.assertIn("закрыл 4 из 10", self.h("закрыл XYZ x4 @102")[0])
+        reply, trade = self.h("закрыл XYZ")                                    # без цены — как раньше: снята, цену допишем позже
+        self.assertEqual((reply, trade["exit"]["price"], [x["price"] for x in trade["exits"]]), ("✅ Снял с охраны XYZ", None, [102.0, None]))
+
 
 class Signals(unittest.TestCase):
+    def test_new_stop_warns_again(self):
+        p = {"ticker": "XYZ", "kind": "stock", "qty": 10, "price": 100, "spot": 100, "stop": 97, "tps": [], "set": "2026-01-05T14:35+00:00"}
+        w, st = {"positions": [p], "candidates": []}, {}
+        keys = lambda px: [k for k, _ in rw.evaluate(w, Q(XYZ=px), st, NOW)]
+        self.assertEqual((keys(97.1), keys(96.9), keys(96.8)), (["XYZ:near"], ["XYZ:stop"], []))
+        p.update(stop=96, stop_set="2026-01-05T15:00:00+00:00")
+        self.assertEqual((keys(96.1), keys(95.9), keys(95.8)), (["XYZ:near"], ["XYZ:stop"], []))
+
+    def test_session_borders(self):
+        """Вход — не позже 30 минут до закрытия, стоп и цель — до закрытия, потом тишина; короткий день — на 3 часа раньше."""
+        pos = {"ticker": "ABC", "kind": "stock", "qty": 10, "price": 100, "spot": 100, "stop": 97, "tps": [104], "no_carry": True, "set": "2026-01-05T14:35+00:00"}
+        w = {"positions": [pos], "candidates": [{"ticker": "XYZ", "lo": 95, "hi": 98, "break": 90}]}
+
+        def day(d, hm, names=("XYZ", "ABC")):
+            now = datetime.fromisoformat(f"{d}T{hm}").replace(tzinfo=rw.ET)
+            keys, st = [], {}
+            for x, a in ((96, 105), (96.6, 96), (89, 96)):
+                keys += [k for k, _ in rw.evaluate(w, {"XYZ": {"price": x, "t": now.timestamp()}, "ABC": {"price": a, "t": now.timestamp()}}, st, now)]
+            return keys
+        for d, entry, late, closed in (("2027-01-05", "15:29", "15:30", "16:00"), ("2026-12-24", "12:29", "12:30", "13:00")):
+            self.assertEqual(day(d, entry), ["XYZ:zone", "ABC:tp1", "XYZ:entry", "ABC:stop", "XYZ:break"], d)
+            self.assertEqual(day(d, late), ["ABC:tp1", "ABC:carry", "ABC:stop", "XYZ:break"], d)
+            self.assertEqual(day(d, closed), [], d)
+
+    def test_round_the_clock_ticker_has_no_close(self):
+        now = datetime(2026, 1, 5, 21, 0, tzinfo=rw.ET)
+        w = {"positions": [], "candidates": [{"ticker": "BTC-USD", "lo": 95, "hi": 98, "break": 90}]}
+        self.assertEqual([k for k, _ in rw.evaluate(w, {"BTC-USD": {"price": 97, "t": now.timestamp()}}, {}, now)], ["BTC-USD:zone"])
+
+    def test_carry_time_in_reply_follows_the_close(self):
+        now = datetime(2026, 12, 24, 10, 0, tzinfo=rw.ET)
+        reply = rw.handle("взял XYZ x1 @100 стоп 97 перенос нет", now, Q(XYZ=100.0), Path(tempfile.mkdtemp()) / "w.json")[0]
+        self.assertIn("12:30 напомню", reply)
+
+    def test_tp1_hint_is_a_ready_command(self):
+        p = {"ticker": "XYZ", "kind": "stock", "qty": 10, "price": 100, "spot": 100.5, "stop": 97, "tps": [104], "set": "2026-01-05T14:35+00:00"}
+        self.assertIn("стоп XYZ 100.5", rw.evaluate({"positions": [p], "candidates": []}, Q(XYZ=104.2), {}, NOW)[0][1])
+
     def test_candidate_zone_then_bounce_entry_once(self):
         w = {"positions": [], "candidates": [{"ticker": "XYZ", "lo": 95, "hi": 98, "break": 90}]}
         st = {}
@@ -138,7 +227,7 @@ class DayCard(unittest.TestCase):
 
     def test_card_from_day_method(self):
         self.levels()
-        c, msg = rw.day_card("XYZ", NOW, 101.0, (100.0, 4.0, 0.5, 0.6, []))
+        c, msg = rw.day_card("XYZ", NOW, 101.0, (100.0, 4.0, 0.5, 0.6, [], "TV", "стрэддл"))
         self.assertEqual((c["lo"], c["hi"], c["tps"], c["break"], c["open_card"]), (96.0, 98.0, [101.0, 104.0], 95.0, False))
         self.assertIn("лой дня ≈96.00, хай ≈104.00", msg)
         self.assertIn("(метод дня)", msg)
@@ -150,14 +239,14 @@ class DayCard(unittest.TestCase):
                     {"id": "failbo", "kind": "invalidation", "side": "below", "price": 98.9},
                     {"id": "fail2", "kind": "invalidation", "side": "below", "price": 91.0},
                     {"id": "break", "kind": "trigger", "side": "above", "price": 105.7})
-        c, msg = rw.day_card("XYZ", NOW, 100.3, (100.0, 3.2, None, 0.7, []))
+        c, msg = rw.day_card("XYZ", NOW, 100.3, (100.0, 3.2, None, 0.7, [], "TV", "стрэддл"))
         self.assertEqual((c["lo"], c["hi"], c["break"], c["cancel"], c["cont"]), (98.9, 100.0, 98.1, 98.9, 105.7))
         self.assertIn("сторож retest", msg)
         self.assertIn("отмена 98.9 (failbo), продолжение 105.7 (break)", msg)
 
     def test_cancel_above_zone_refuses(self):
         self.levels({"id": "fb", "kind": "invalidation", "side": "below", "price": 98.5})
-        c, msg = rw.day_card("XYZ", NOW, 101.0, (100.0, 4.0, None, 0.6, []))
+        c, msg = rw.day_card("XYZ", NOW, 101.0, (100.0, 4.0, None, 0.6, [], "TV", "стрэддл"))
         self.assertIsNone(c)
         self.assertIn("уровень отмены fb 98.5", msg)
 
@@ -258,6 +347,34 @@ class Top(unittest.TestCase):
             got += self.tick(st, p, hhmm, px, vol, "НЕЙТРАЛЬ")
         self.assertEqual(got, ["XYZ:dayhigh", "XYZ:top"])          # used = (103.7−98.5)/4 = 1.3; VWAP ≈101.9
 
+    def at_level(self, p, px, high, low):
+        """Цена у ожидаемого экстремума; хай и лой дня — из потока, охрана видит бумагу впервые."""
+        now = datetime(2026, 1, 5, 16, 0, tzinfo=timezone.utc)
+        return rw.evaluate({"positions": [p]}, {"XYZ": {"price": px, "t": now.timestamp(), "high": high, "low": low}}, {}, now)
+
+    def test_passed_extreme_is_not_expected(self):
+        self.assertEqual(self.at_level(self.pos(), 104.2, 105.0, 100.5), [])                # хай 105 был до постановки
+        put = self.pos(kind="put", strike=100.0, expiry="2026-01-16", price=2.0, stop=104.5)
+        self.assertEqual(self.at_level(put, 95.9, 100.0, 95.0), [])
+        self.assertEqual([k for k, _ in self.at_level(put, 96.1, 100.0, 96.05)], ["XYZ:dayhigh"])
+
+    def test_day_is_used_up_only_when_full_move_passed(self):
+        text = self.at_level(self.pos(), 103.9, 103.9, 101.9)[0][1]
+        self.assertIn("ожидаемого хая дня 104.00", text)
+        self.assertNotIn("Ход дня выбран", text)
+        self.assertIn("пройдено 50%", text)
+        self.assertIn("Ход дня выбран", self.at_level(self.pos(), 103.9, 103.9, 99.5)[0][1])
+
+    def test_position_reference_message_skips_passed_high(self):
+        w, q = Path(tempfile.mkdtemp()) / "w.json", Path(tempfile.mkdtemp()) / "q.json"
+        for high, n in ((105.0, 0), (103.0, 1)):
+            w.write_text(json.dumps({"candidates": [], "positions": [{**self.pos(), "ref": None}]}))
+            q.write_text(json.dumps({"quotes": {"XYZ": {"price": 102.0, "high": high, "low": 100.0}}}))
+            with unittest.mock.patch.object(rw, "QUOTES", q), \
+                    unittest.mock.patch.object(rw, "day_ref", lambda t, et: {"pc": 100.0, "move": 4.0, "day": "2026-01-05"}):
+                self.assertEqual(len(rw.recompute_cards(NOW, w)), n)
+            self.assertEqual(json.loads(w.read_text())["positions"][0]["ref"]["move"], 4.0)
+
     def test_no_top_without_reason_or_in_loss(self):
         st, p, got = {}, self.pos(), []
         for hhmm, px, vol in [("09:31", 100.5, 1000), ("09:45", 101.0, 3000), ("10:00", 102.0, 4000), ("10:30", 100.8, 6000)]:
@@ -279,7 +396,7 @@ class Top(unittest.TestCase):
     def test_take_copies_todays_card_ref(self):
         w = Path(tempfile.mkdtemp()) / "w.json"
         w.write_text(json.dumps({"positions": [], "candidates": [{"ticker": "XYZ", "method": "day", "pc": 100.0, "move": 4.0,
-                                                                   "card_day": "2026-01-05", "lo": 96, "hi": 98}]}))
+                                                                   "card_day": "2026-01-05", "open_card": True, "lo": 96, "hi": 98}]}))
         rw.handle("взял XYZ x100 @97.5 стоп 95", NOW, {"XYZ": {"price": 97.5}}, w)
         self.assertEqual(json.loads(w.read_text())["positions"][0]["ref"], {"pc": 100.0, "move": 4.0, "day": "2026-01-05"})
 

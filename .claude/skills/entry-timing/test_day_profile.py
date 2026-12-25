@@ -63,6 +63,53 @@ class LastClose(unittest.TestCase):
 
 
 
+class DayMove(unittest.TestCase):
+    """Ход дня — один на сессию. Рынок ждёт ±2 за полную сессию: стрэддл = 2 × √(сессий до экспирации), сегодня — остаток дня."""
+    def setUp(self):
+        import tempfile
+        from unittest import mock
+        for name, x in (("MOVES", Path(tempfile.mkdtemp()) / "moves.jsonl"), ("QUOTES", Path("/nonexistent"))):
+            p = mock.patch.object(dp, name, x)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def ask(self, day, hm, sessions, expiry):
+        import pandas as pd
+        from unittest import mock
+        idx = pd.DatetimeIndex([x for x in pd.bdate_range(end=day, periods=30, tz=dp.ET)[:-1] if dp.is_open(x.date())])
+        d1 = pd.DataFrame({"Close": [100 * (1.01 if i % 2 else 1) for i in range(len(idx))]}, index=idx)
+        half = pd.DataFrame([{"strike": 101.0, "bid": sessions ** .5, "ask": sessions ** .5, "lastPrice": 1, "impliedVolatility": .3}])
+        t = mock.Mock(options=(expiry,), option_chain=lambda e: mock.Mock(calls=half, puts=half))
+        m5 = pd.DataFrame({k: [101.0] for k in ("Open", "High", "Low", "Close", "Volume")}, index=[pd.Timestamp(f"{day} 09:30", tz=dp.ET)])
+        now = datetime.fromisoformat(f"{day}T{hm}").replace(tzinfo=dp.ET)
+        with mock.patch("yfinance.Ticker", lambda x: t), mock.patch.object(dp.tv_bars, "load", lambda ts, res, n: {ts[0]: d1 if res == "1D" else m5}):
+            x = dp.inputs("XYZ", now)
+        return round(x[1], 2), x[6]
+
+    def test_same_move_whenever_first_asked(self):
+        left = {"09:45": 375, "10:47": 313, "12:15": 225}
+        for hm, m in left.items():                                       # каждый раз — первый запрос дня: остаток приводится к полной сессии
+            dp.MOVES.unlink(missing_ok=True)
+            self.assertEqual(self.ask("2026-12-23", hm, m / 390 + 1, "2026-12-24"), (2.0, "стрэддл"), hm)
+
+    def test_first_record_of_the_day_wins(self):
+        self.assertEqual(self.ask("2026-12-24", "09:45", 195 / 210, "2026-12-24")[0], 2.0)
+        self.assertEqual(self.ask("2026-12-24", "10:47", .1, "2026-12-24")[0], 2.0)            # стрэддл сжался — границы прежние
+        self.assertEqual(self.ask("2026-12-24", "12:15", .01, "2026-12-24")[0], 2.0)
+        self.assertNotEqual(self.ask("2026-12-28", "09:45", 3, "2026-12-28")[0], 2.0)          # новая сессия — новая запись
+
+    def test_weekend_and_holiday_are_not_sessions(self):
+        self.assertEqual(self.ask("2026-12-24", "10:47", 133 / 210 + 1, "2026-12-28"), (2.0, "стрэддл"))     # 25–27.12 биржа закрыта
+
+    def test_last_hour_and_before_open(self):
+        move, src = self.ask("2026-12-23", "15:10", .01, "2026-12-23")
+        self.assertIn("HV20", src)
+        self.assertGreater(move, .5)
+        dp.MOVES.unlink()
+        self.ask("2026-12-23", "08:00", 1, "2026-12-23")
+        self.assertFalse(dp.MOVES.exists())                              # до открытия — оценка, в запись дня не идёт
+
+
 class CheckClose(unittest.TestCase):
     def test_wrong_previous_close_is_error_not_percent(self):       # 23.12: SMH сравнили с 465.93 вместо 443.85
         import json

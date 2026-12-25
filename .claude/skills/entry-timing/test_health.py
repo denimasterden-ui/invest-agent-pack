@@ -148,6 +148,16 @@ class Health(unittest.TestCase):
         self.assertEqual(st["Пульс"], "fail")
 
 
+    def test_no_pulse_is_expected_after_the_close(self):
+        self.healthy()
+        for day, last, ok in (("2026-12-15", "15:45", "16:39"), ("2026-12-24", "12:45", "13:39")):
+            health.DELIVERIES.write_text(json.dumps({"ts": f"{day}T{last}-05:00", "how": "claude", "outbox": ["s"]}) + "\n")
+            now = datetime.fromisoformat(f"{day}T{ok}-05:00").astimezone(timezone.utc)
+            self.assertNotIn("Пульс", dict(health.checks(now, {})), day)
+        lost = datetime(2026, 12, 15, 16, 9, tzinfo=health.ET).astimezone(timezone.utc)
+        health.DELIVERIES.write_text(json.dumps({"ts": "2026-12-15T15:15-05:00", "how": "claude", "outbox": ["s"]}) + "\n")
+        self.assertIn("Пульс", dict(health.checks(lost, {})))                    # последний слот сессии потерян — сбой
+
     def test_pulse_out_of_session_in_market_hours_is_quality_fail(self):
         self.healthy()
         health.RUNS.write_text(json.dumps({"ts": "2026-12-15T15:43+00:00", "task": "pulse", "rc": 0, "result": "вне сессии"}) + "\n"

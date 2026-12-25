@@ -83,7 +83,7 @@ class Live(unittest.TestCase):
         x, sent = pd.concat([prior(), frame(DAY, UP, DRY)]), []
         p.set_watch({"AAA": "сделка"}, DAY.isoformat())
         at = lambda h, m: datetime(2026, 12, 23, h, m, tzinfo=p.ET)
-        go = lambda t: p.tick(t, lambda ts: {"AAA": x}, lambda s, silent=False: sent.append((s, silent)))
+        go = lambda t: p.tick(t, lambda ts: {"AAA": x}, lambda s, silent=False, **k: sent.append((s, silent)))
         for m in (50, 55):
             go(at(10, m))
         self.assertEqual(len(sent), 1)                            # orb и flag на одной бумаге — одно сообщение
@@ -92,6 +92,14 @@ class Live(unittest.TestCase):
         p.STATE.unlink()
         sent.clear()
         go(at(13, 0))                                             # сервис лежал — о старом входе не пишем
+        self.assertEqual(sent, [])
+
+    def test_no_entry_in_the_last_half_hour(self):
+        import unittest.mock
+        x, sent = pd.concat([prior(), frame(DAY, UP, DRY)]), []
+        p.set_watch({"AAA": "сделка"}, DAY.isoformat())
+        with unittest.mock.patch.object(p, "at_close", lambda hm, d: {"15:30": "10:50"}.get(hm, hm)):
+            p.tick(datetime(2026, 12, 23, 10, 50, tzinfo=p.ET), lambda ts: {"AAA": x}, lambda s, silent=False, **k: sent.append(s))
         self.assertEqual(sent, [])
 
     def test_settle_groups_and_is_idempotent(self):

@@ -40,6 +40,19 @@ class Review(unittest.TestCase):
         self.assertEqual(sw["then_high"][:2], ["15:05", 98.11])
         self.assertGreater(sw["pnl_to_high"], 0)            # вход на смене режима — в плюс, факт — в минус
 
+    def test_average_exit_gives_the_sum_of_parts(self):
+        t = {**TRADE, "qty": 5, "entry": {**TRADE["entry"], "price": 3.0}, "exit": {"ts": "2026-01-05T15:00-05:00", "price": 3.6}}
+        self.assertEqual(dr.review(t, BARS, HIST)["actual_pnl"], 300)               # 3 @4.40 и 2 @2.40
+
+    def test_signals_of_the_trade_are_shown(self):
+        ms = [{"ts": "2026-01-05T10:07:09-05:00", "ticker": "XYZ", "kind": "tp1", "text": "🎯 XYZ: тейк 1\nещё"}]
+        self.assertEqual(dr.review(TRADE, BARS, HIST, ms)["signals"], [{"at": "10:07", "kind": "tp1", "text": "🎯 XYZ: тейк 1"}])
+        self.assertEqual(dr.review(TRADE, BARS, HIST)["signals"], [])
+
+    def test_exit_without_price_is_not_a_crash(self):
+        r = dr.review({**TRADE, "exit": {"ts": "2026-01-05T15:00-05:00", "price": None}}, BARS, HIST)
+        self.assertEqual((r["actual_pnl"], r["exit"]["price"]), (None, None))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -230,16 +230,16 @@ def tick(now=None, load=None, send=None):
                 continue
             st["seen"].append(key)
             fresh = now - e["at"] <= timedelta(minutes=16)       # после простоя старое не шлём
-            if e["kind"] == "вход" and fresh and e["pattern"] not in off and len(st["sent"]) < MAX_ENTRY \
+            if e["kind"] == "вход" and fresh and hm < at_close("15:30", day) and e["pattern"] not in off and len(st["sent"]) < MAX_ENTRY \
                     and not any(k.startswith(f"{t}|") for k in st["sent"]):
                 st["sent"].append(f"{t}|{e['pattern']}")
-                out.append((entry_text(t, e, why, PAST[e["pattern"]]), False))
+                out.append((entry_text(t, e, why, PAST[e["pattern"]]), False, t, "pattern"))
             elif e["kind"] == "конец" and f"{t}|{e['pattern']}" in st["sent"] and hhmm(e["at"])[:5] < at_close("15:55", day):
-                out.append((end_text(t, e), True))
+                out.append((end_text(t, e), True, t, "pattern_end"))
     STATE.parent.mkdir(parents=True, exist_ok=True)
     STATE.write_text(json.dumps(st, ensure_ascii=False))
-    for text, silent in out:
-        send(text, silent=silent)
+    for text, silent, t, kind in out:
+        send(text, silent=silent, ticker=t, kind=kind)
     print(f"{hm} бумаг {len(names)}, свечи есть у {len(bars)}, сообщений {len(out)}")
     return 0
 

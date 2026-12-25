@@ -10,10 +10,12 @@
 """
 import json
 import sys
-from datetime import date
+from datetime import date, datetime
 
 import numpy as np
 import pandas as pd
+
+from market_days import ET, next_open, session, session_day
 
 WIN, AHEAD, EDGE, GAP = 25, 20, .20, 15
 SECTORS = {"XLK": "технологии", "XLF": "финансы", "XLE": "энергетика", "XLV": "здравоохранение", "XLI": "промышленность",
@@ -92,7 +94,8 @@ def picture(px, asof=None):
     same = sum(v * chg["^GSPC"] > 0 for v, _ in sect)
     ref = lambda x: {"level": round(x), "date": w.index[int(np.argmin((w - x).abs().values))].strftime("%d.%m"),
                      "dist_pct": round((x / float(c.iloc[-1]) - 1) * 100, 1)}
-    return {"asof": str(c.index[-1].date()), "spx": round(float(c.iloc[-1]), 2), "kind": kind(w), "place": third(pos),
+    nxt = next_open(date.fromisoformat(asof)) if asof else session_day(datetime.now(ET))
+    return {"asof": str(c.index[-1].date()), "next_session": session(nxt), "spx": round(float(c.iloc[-1]), 2), "kind": kind(w), "place": third(pos),
             "position_pct": round(pos * 100), "top": ref(hi), "bottom": ref(lo), "vix": round(float(vix.iloc[-1]), 1),
             "usual_day": usual(c, vix, 1), "usual_week": usual(c, vix, 5),
             "history_20d": history(c, hi / lo - 1, third(pos)),

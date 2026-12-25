@@ -12,6 +12,7 @@
 
 Ящик (OUTBOX): светофор и сторож уровней кладут сюда отчёт слота сессии (TG_OUTBOX). «Пульс» Claude
 забирает его вместе с новостями одним сообщением (publish --outbox …); не забрал — досылает flush.
+Слоты после закрытия не досылаются: их читает Итог дня, через 2 часа flush их убирает.
 """
 import hashlib
 import json
@@ -24,10 +25,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from market_days import at_close, clock, wrong_dates
+
 HERE = Path(__file__).parent
 STORIES = Path.home() / ".cache" / "invest-news" / "stories.json"
 PUBLISHED = Path.home() / ".cache" / "invest-news" / "published.json"
 DELIVERIES = Path.home() / ".cache" / "invest-news" / "deliveries.jsonl"   # кто отправил слот — для health.py / «Ретро»
+SENT = Path.home() / ".cache" / "invest-news" / "sent.jsonl"               # каждое ушедшее сообщение — для сверки дня и «Ретро»
 BOARD = Path(os.environ.get("BOARD_FILE", HERE / "board.json"))
 OUTBOX = Path(os.environ.get("TG_OUTBOX", HERE / "outbox"))
 SIGN_KEYS = ("price", "chg_pct", "signal_label", "base_label", "p_iv15", "group")
@@ -73,6 +77,12 @@ def stale_outbox(now, minutes):
     return [f for f in sorted(OUTBOX.glob("*.txt")) if f.stat().st_mtime < cutoff]
 
 
+def after_close(name):
+    """Слот из имени файла (YYYYMMDDTHHMM, время ET) — не раньше закрытия: Пульса уже нет, файл читает Итог дня."""
+    m = re.match(r"(\d{8})T(\d\d)(\d\d)-", name)
+    return bool(m) and f"{m[2]}:{m[3]}" >= at_close("16:00", datetime.strptime(m[1], "%Y%m%d").date())
+
+
 def parts(text, limit=4000):
     """Длинный текст → части не длиннее limit, по границам блоков: Telegram режет хвост молча (24.12 — Итог дня на 4800 знаков)."""
     out = [""]
@@ -85,13 +95,20 @@ def parts(text, limit=4000):
     return out
 
 
-def send(text, silent=False):
-    head, *rest = parts(text)
-    if rest:                                  # продолжение — без второго звука
-        send(head, silent)
-        for p in rest:
-            send(p, True)
-        return
+def send(text, silent=False, **meta):
+    """Отправить и записать в журнал: время, источник (meta source, иначе имя скрипта), бумага и вид, если известны, текст."""
+    for i, p in enumerate(parts(text)):
+        post(p, silent or i > 0)              # продолжение — без второго звука
+    try:
+        SENT.parent.mkdir(parents=True, exist_ok=True)
+        with SENT.open("a") as fh:
+            fh.write(json.dumps({"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                 "source": Path(sys.argv[0]).stem, **meta, "text": text}, ensure_ascii=False) + "\n")
+    except OSError as e:                      # журнал не важнее сообщения
+        print(f"журнал отправленного: {e}", file=sys.stderr)
+
+
+def post(text, silent):
     token, chat = os.environ.get("TG_BOT_TOKEN"), os.environ.get("TG_CHAT_ID")
     if not (token and chat):
         raise SystemExit("нет TG_BOT_TOKEN/TG_CHAT_ID")
@@ -116,6 +133,22 @@ def stale_minutes(text, now):
         return 0
     et = now.astimezone(ZoneInfo("America/New_York"))
     return abs(et.hour * 60 + et.minute - int(m[1]) * 60 - int(m[2]))
+
+
+def trade_signals(now):
+    """Сделки сегодняшнего дня и сигналы, ушедшие между входом и выходом."""
+    import day_check as dc
+    from feedback import TRADES
+    day = now.astimezone(dc.rw.ET).date()
+    trades = [json.loads(x) for x in TRADES.read_text().splitlines() if x.strip()] if TRADES.exists() else []
+    return [{"id": t["id"], "ticker": t["ticker"], "signals": dc.signals(t, dc.sent(day))} for t in trades if dc.at(t["entry"]).date() == day]
+
+
+def denied(text, trades):
+    """Строки «сигнала не было» о сделке, по которой сигналы ушли."""
+    no = re.compile(r"сигнал\w*[^.;]{0,40}не (?:был|приш|ушл|ушё)|не (?:был|приш)\w*[^.;]{0,20}сигнал|без сигнал", re.I)
+    return [(line.strip(), t["signals"]) for line in text.split("\n") for t in trades
+            if t["signals"] and re.search(rf"\b{re.escape(t['ticker'])}\b", line) and no.search(line)]
 
 
 def due_events(now):
@@ -145,7 +178,7 @@ def main(argv):
     cmd = argv[0] if argv else "pending"
     if cmd == "pending":
         hours = float(argv[argv.index("--hours") + 1]) if "--hours" in argv else 24
-        out = {"as_of": board.get("as_of"), "outbox": outbox_items(),
+        out = {"now": clock(now), "as_of": board.get("as_of"), "outbox": outbox_items(),
                "items": pending(stories, published, board, now, hours)}
     elif cmd == "digest":
         out = {"as_of": board.get("as_of"), "items": digest(stories, board, now, float(argv[1]))}
@@ -157,7 +190,10 @@ def main(argv):
         return 0
     elif cmd == "flush":
         minutes = float(argv[argv.index("--older") + 1]) if "--older" in argv else 15
-        files = stale_outbox(now, minutes)
+        for f in stale_outbox(now, 120):
+            if after_close(f.name):
+                f.unlink()
+        files = [f for f in stale_outbox(now, minutes) if not after_close(f.name)]
         if not files:
             print("ящик пуст")
             return 0
@@ -180,20 +216,27 @@ def main(argv):
         if text.startswith("📊 Пульс") and "ДАННЫЕ" not in text and (due := due_events(now)):
             print(f"НЕ ОТПРАВЛЕНО: вышли данные ({'; '.join(due)}), а блока ДАННЫЕ нет. Найди факт (или напиши «факт пока не найден») и повтори")
             return 7
+        if bad := wrong_dates(text, now):
+            print(f"НЕ ОТПРАВЛЕНО: день недели не совпадает с датой — {'; '.join(bad)}. Возьми дату из команды, исправь и повтори")
+            return 8
+        tag = argv[argv.index("--tag") + 1] if "--tag" in argv else None
+        if tag == "retro" and (bad := denied(text, trade_signals(now))):
+            print("НЕ ОТПРАВЛЕНО: сигналы были — " + "; ".join(f"{x} → {', '.join(s['at'] + ' ' + s['kind'] for s in y)}" for x, y in bad))
+            return 9
         names = [n for n in (argv[argv.index("--outbox") + 1].split(",") if "--outbox" in argv else []) if n]
         if names and not any((OUTBOX / Path(n).name).exists() for n in names):   # мак и сервер: публикует первый
             print("слот уже опубликован (файлов ящика нет) — второй раз не отправляю")
             return 5
         if "--dry" not in argv:
             load_env()
-            send(text, silent="--silent" in argv)
+            send(text, silent="--silent" in argv, source=tag or ("pulse" if text.startswith("📊 Пульс") else "claude"))
             PUBLISHED.parent.mkdir(parents=True, exist_ok=True)
             PUBLISHED.write_text(json.dumps(sorted(published | set(ids))))
             for name in (argv[argv.index("--outbox") + 1].split(",") if "--outbox" in argv else []):
                 if name and (OUTBOX / Path(name).name).exists():
                     (OUTBOX / Path(name).name).unlink()
             log_delivery(now, "claude", [n for n in (argv[argv.index("--outbox") + 1].split(",") if "--outbox" in argv else []) if n],
-                         argv[argv.index("--tag") + 1] if "--tag" in argv else None)
+                         tag)
         print(f"{'dry: ' if '--dry' in argv else ''}отправлено, помечено {len(ids)}")
         return 0
     else:

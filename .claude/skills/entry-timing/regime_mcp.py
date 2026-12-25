@@ -8,9 +8,9 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from market_days import at_close, is_open, next_open
+from market_days import LOCAL, at_close, is_open, next_open
 
-ET, MSK, LOCAL = ZoneInfo("America/New_York"), ZoneInfo("Europe/Moscow"), timezone(timedelta(hours=7))
+ET, MSK = ZoneInfo("America/New_York"), ZoneInfo("Europe/Moscow")
 CRON_MINUTES, CRON_HOURS_UTC = (7, 37), range(13, 22)   # crontab: 7,37 13-21 * * 1-5 (UTC)
 OPEN, CUTOFF = time(9, 30), time(16, 40)                  # regime_cron.sh пропускает всё вне этого окна
 REGIME_JSON = Path("/opt/invest-regime/regime.json")
@@ -123,7 +123,7 @@ def build_server():
     def regime_latest() -> dict:
         return json.loads(REGIME_JSON.read_text())
 
-    @srv.tool(description="Расписание прогонов текущей сессии США: время ET/МСК/+07, тип, статус, смены.",
+    @srv.tool(description=f"Расписание прогонов текущей сессии США: время ET/МСК/{LOCAL.tzname(None)}, тип, статус, смены.",
               annotations=ro)
     def regime_schedule() -> dict:
         return {"rows": schedule(datetime.now(timezone.utc), read_history())}

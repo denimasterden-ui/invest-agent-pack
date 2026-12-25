@@ -55,8 +55,9 @@ def switches(history, day):
     return out
 
 
-def review(trade, bars, history):
-    """bars — [(время ET, high, low, close)] 5-минуток дня сделки."""
+def review(trade, bars, history, sent=()):
+    """bars — [(время ET, high, low, close)] 5-минуток дня сделки; sent — ушедшие сообщения дня (day_check.sent)."""
+    import day_check
     kind, k, qty = trade["kind"], trade.get("strike", 0), trade.get("qty", 1)
     mult = 1 if kind == "stock" else 100
     e_at = datetime.fromisoformat(trade["entry"]["ts"]).astimezone(ET)
@@ -70,10 +71,10 @@ def review(trade, bars, history):
     out = {"id": trade.get("id"), "ticker": trade["ticker"], "iv": round(sig, 3) if sig else None,
            "day_high": [bars and max(bars, key=lambda b: b[1])[0].strftime("%H:%M"), max(b[1] for b in bars)],
            "day_low": [lo_day[0].strftime("%H:%M"), lo_day[2]],
-           "entry": {"at": e_at.strftime("%H:%M"), "spot": e_spot, "price": e_px}, "whatif": []}
+           "entry": {"at": e_at.strftime("%H:%M"), "spot": e_spot, "price": e_px}, "signals": day_check.signals(trade, sent), "whatif": []}
     if trade.get("exit"):
         x = trade["exit"]
-        out["actual_pnl"] = pnl(e_px, x["price"])
+        out["actual_pnl"] = pnl(e_px, x["price"]) if x["price"] is not None else None
         out["exit"] = {"at": datetime.fromisoformat(x["ts"]).astimezone(ET).strftime("%H:%M") if x.get("ts") else None,
                        "price": x["price"]}
     best_exit = price(hi[1], hi[0])
@@ -113,12 +114,13 @@ def main(argv):
     hist_path = Path(arg("--history", Path.home() / ".cache/invest-regime/history.jsonl"))
     history = [json.loads(x) for x in hist_path.read_text().splitlines() if x.strip()] if hist_path.exists() else []
     day = date.fromisoformat(arg("--day")) if arg("--day") else None
+    import day_check
     out = []
     for t in trades:
         d = datetime.fromisoformat(t["entry"]["ts"]).astimezone(ET).date()
         if day and d != day:
             continue
-        out.append(review(t, bars_5m(t["ticker"], d), history))
+        out.append(review(t, bars_5m(t["ticker"], d), history, day_check.sent(d)))
     print(json.dumps(out, ensure_ascii=False, indent=1))
     return 0
 

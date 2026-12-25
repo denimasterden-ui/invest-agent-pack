@@ -16,8 +16,6 @@
 import json
 import os
 import sys
-import urllib.parse
-import urllib.request
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -133,8 +131,8 @@ def main(argv):
     send = urgent + ([] if outbox else rest)
     if send and token and chat:
         text = "🎯 Позиция и уровни\n\n" + "\n\n".join(send) + "\n\nРешение за тобой, я не советник."
-        urllib.request.urlopen(f"https://api.telegram.org/bot{token}/sendMessage",
-                               urllib.parse.urlencode({"chat_id": chat, "text": text}).encode(), timeout=15)
+        import news_queue
+        news_queue.send(text)
         print(f"TG: отправлено сразу {len(send)}")
     return 0
 

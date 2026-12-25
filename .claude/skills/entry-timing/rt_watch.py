@@ -13,7 +13,9 @@
   взял XYZ x100 @100.5 стоп 97 тейк 104  позиция: «⚠ у стопа», «🛑 стоп», «🎯 тейк N», «⏰ 15:30 перенос»;
                                      по ожидаемому ходу дня: «🎯 у ожидаемого хая», «⚠ хай вероятен» (в плюсе, была
                                      над VWAP и ушла под него, плюс ход дня выбран или Финусловия live RISK-OFF)
+  стоп XYZ 98                               сдвинуть стоп; вход, количество и журнал не меняются
   закрыл XYZ @2.70                        снять позицию (цена выхода — в журнал сделок)
+  закрыл XYZ 3 @2.70                      закрыть часть, остаток — на охране
   снять XYZ                                 снять присмотр
   охрана                                    что сейчас на охране
   python rt_watch.py list                   то же из командной строки (Пульс через invest-ctl guard)
@@ -25,6 +27,8 @@
 
 Движок режима (MVP): если задан MVP_CARDS (карточки движка раз в 30 мин), его метка, Score и оси идут в карточку,
 сигналы и «охрана»; смена метки — сразу в TG с объяснением (оси, чего ждёт).
+
+Сигналы входа — не позже 30 минут до закрытия; стопы, цели и перенос — до закрытия, потом охрана молчит (кроме крипты).
 
 Стоп, тейки и зона — по цене бумаги. Путы — зеркально (стоп выше, тейк ниже). P/L опциона — оценка Black-Scholes
 с IV из цены входа (≈). Решение о сделке за Денисом: сервис только сообщает.
@@ -38,7 +42,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from market_days import at_close, is_open, next_open
+from market_days import at_close, is_open, session_day
 
 HERE = Path(__file__).resolve().parent
 ET = ZoneInfo("America/New_York")
@@ -68,7 +72,8 @@ CMD_TAKE = re.compile(
 CMD_SEE = re.compile(rf"^смотрю\s+(?P<t>{TICK})\s+зона\s+(?P<lo>{NUM})\s*[-–]\s*(?P<hi>{NUM})"
                      rf"(?:\s+слом\s+(?P<brk>{NUM}))?\s*$", re.I)
 CMD_SEE_DAY = re.compile(rf"^смотрю\s+(?P<t>{TICK})\s*$", re.I)
-CMD_CLOSE = re.compile(rf"^закрыл\s+(?P<t>{TICK})(?:\s+@(?P<px>{NUM}))?\s*$", re.I)
+CMD_STOP = re.compile(rf"^стоп\s+(?P<t>{TICK})\s+(?P<px>{NUM})\s*$", re.I)
+CMD_CLOSE = re.compile(rf"^закрыл\s+(?P<t>{TICK})(?:\s+[xх×]?(?P<q>\d+))?(?:\s+@(?P<px>{NUM}))?\s*$", re.I)
 CMD_DROP = re.compile(rf"^снять\s+(?P<t>{TICK})\s*$", re.I)
 
 
@@ -106,6 +111,7 @@ def handle(text, now=None, quotes=None, watch_path=None):
     quotes = quotes if quotes is not None else load(QUOTES, {"quotes": {}})["quotes"]
     w = load(watch_path, {"positions": [], "candidates": []})
     spot = lambda t: (quotes.get(t) or {}).get("price")
+    held = lambda t: next((p for p in w["positions"] if p["ticker"] == t), None)
     if text.lower() == "охрана":
         return summary(w, quotes), None
     if (m := CMD_SEE.match(text) or CMD_SEE_DAY.match(text)) and m["t"].upper() not in {c["ticker"] for c in w["candidates"]} \
@@ -138,6 +144,9 @@ def handle(text, now=None, quotes=None, watch_path=None):
         kind = {"C": "call", "P": "put"}.get((m["cp"] or "").upper(), "stock")
         px, stop = float(m["px"]), float(m["stop"])
         tps = [float(x) for x in re.split(r"\s*[,/]\s*", m["tp"])] if m["tp"] else []
+        if p := held(t):
+            return (f"✗ {t} уже на охране: {label(p)} ×{p['qty']} @{p['price']:g}, стоп {p['stop']:g}. Ничего не менял.\n"
+                    f"Сдвинуть стоп: стоп {t} ЦЕНА · закрыть часть: закрыл {t} N @ЦЕНА · снять: закрыл {t} @ЦЕНА"), None
         s = spot(t)
         if s is None:                         # бумаги нет в сборщике TV — подписать и попросить повторить
             if t not in w.setdefault("pending", []):
@@ -154,30 +163,55 @@ def handle(text, now=None, quotes=None, watch_path=None):
         if kind != "stock":
             pos.update(strike=float(m["k"]), expiry=expiry(m["exp"], now.astimezone(ET).date()))
         card = next((c for c in w["candidates"] if c["ticker"] == t and c.get("method") == "day"
-                     and c.get("card_day") == now.astimezone(ET).date().isoformat()), None)
+                     and c.get("open_card") and c.get("card_day") == now.astimezone(ET).date().isoformat()), None)
         if card:
             pos["ref"] = {"pc": card["pc"], "move": card["move"], "day": card["card_day"]}
-        w["positions"] = [p for p in w["positions"] if p["ticker"] != t] + [pos]
+        w["positions"].append(pos)
         w["pending"] = [x for x in w.get("pending", []) if x != t]
         w["candidates"] = [c for c in w["candidates"] if c["ticker"] != t]
         save(watch_path, w)
         trade = {"id": f"{now.astimezone(ET):%Y-%m-%d}-{t}-{label(pos).replace(' ', '')}", "ticker": t, "kind": kind,
                  "qty": pos["qty"], "entry": {"ts": now.astimezone(ET).isoformat(timespec="minutes"), "price": px, "spot": s},
                  **({"strike": pos["strike"], "expiry": pos["expiry"]} if kind != "stock" else {})}
+        carry = at_close("15:30", session_day(now.astimezone(ET)))
         return (f"🛡 На охране {t} {label(pos)} ×{pos['qty']} @{px:g} · бумага {s:g} · стоп {stop:g}"
                 + (f" · тейк {', '.join(f'{x:g}' for x in tps)}" if tps else "")
-                + (" · 15:30 напомню о переносе" if pos["no_carry"] else "")), trade
-    if m := CMD_CLOSE.match(text):
-        t = m["t"].upper()
-        pos = next((p for p in w["positions"] if p["ticker"] == t), None)
+                + (f" · {carry} напомню о переносе" if pos["no_carry"] else "")), trade
+    if m := CMD_STOP.match(text):
+        t, stop, pos = m["t"].upper(), float(m["px"]), held(m["t"].upper())
         if not pos:
             return f"✗ {t}: позиции на охране нет", None
-        w["positions"] = [p for p in w["positions"] if p["ticker"] != t]
+        s, sign = spot(t), -1 if pos["kind"] == "put" else 1
+        if s and sign * (s - stop) <= 0:
+            return f"✗ {t} {s:g}: стоп должен быть {'ниже' if sign > 0 else 'выше'} цены. Остался {pos['stop']:g}", None
+        was, pos["stop"], pos["stop_set"] = pos["stop"], stop, now.isoformat(timespec="seconds")
         save(watch_path, w)
-        out = float(m["px"]) if m["px"] else None
-        pnl = f" · P/L {round((out - pos['price']) * pos['qty'] * (1 if pos['kind'] == 'stock' else 100)):+,}$" if out else ""
-        exit_ = {"ticker": t, "exit": {"ts": now.astimezone(ET).isoformat(timespec="minutes"), "price": out, "spot": spot(t)}}
-        return f"✅ Снял с охраны {t}{pnl}", exit_
+        return (f"🛡 {t} {label(pos)} ×{pos['qty']}: стоп {was:g} → {stop:g}" + (f" · бумага {s:g}" if s else "")
+                + f" · вход прежний @{pos['price']:g}"), None
+    if m := CMD_CLOSE.match(text):
+        t, pos = m["t"].upper(), held(m["t"].upper())
+        if not pos:
+            return f"✗ {t}: позиции на охране нет", None
+        out, n = float(m["px"]) if m["px"] else None, int(m["q"]) if m["q"] else pos["qty"]
+        if m["q"] and (not out or n < 1):
+            return f"✗ {t}: для части нужна цена и количество от 1: закрыл {t} 1 @ЦЕНА", None
+        n = min(n, pos["qty"])
+        x = {"ts": now.astimezone(ET).isoformat(timespec="minutes"), "price": out, "spot": spot(t)}
+        parts = pos.get("exits", []) + [{**x, "qty": n}]
+        gain = lambda xs: f" · P/L {round(sum((e['price'] - pos['price']) * e['qty'] for e in xs) * (1 if pos['kind'] == 'stock' else 100)):+,}$"
+        if n < pos["qty"]:
+            pos.update(qty=pos["qty"] - n, exits=parts)
+            save(watch_path, w)
+            return (f"✅ {t}: закрыл {n} из {pos['qty'] + n} @{out:g}{gain(parts[-1:])} · на охране ×{pos['qty']}, "
+                    f"стоп {pos['stop']:g}"), {"ticker": t, "exits": parts}
+        w["positions"].remove(pos)
+        save(watch_path, w)
+        if len(parts) == 1:
+            return f"✅ Снял с охраны {t}{gain(parts) if out else ''}", {"ticker": t, "exit": x}
+        if out:                               # цена выхода сделки — средневзвешенная по частям
+            x["price"] = round(sum(e["price"] * e["qty"] for e in parts) / sum(e["qty"] for e in parts), 4)
+        return (f"✅ Снял с охраны {t}" + (f"{gain(parts)} за всю позицию" if out else ""),
+                {"ticker": t, "exit": x, "exits": parts})
     if m := CMD_DROP.match(text):
         t = m["t"].upper()
         n = len(w["candidates"])
@@ -197,12 +231,6 @@ def thesis_levels(t):
     return pick("invalidation", "below", max), pick("trigger", "below", max), pick("trigger", "above", min)
 
 
-def session_day(et):
-    """Сессия, под которую строим карточку: после 16:00 ET и в выходные — следующая."""
-    d = et.date()
-    return d if is_open(d) and et.strftime("%H:%M") < at_close("16:00", d) else next_open(d)
-
-
 def day_card(t, now, spot, inputs=None):
     """Карточка сделки → (кандидат или None, ответ боту). Метод (на проверке):
     зона входа — из уровней сторожа (trigger ниже цены — «вход у X»), низ — уровень отмены или ожидаемый лой дня;
@@ -213,10 +241,7 @@ def day_card(t, now, spot, inputs=None):
     if inputs is None:
         import day_profile as dp
         inputs = dp.inputs(t, datetime(day.year, day.month, day.day, 9, 0, tzinfo=ET) if day != et.date() else et)
-    pc, move, iv, hv20, bars = inputs[:5]
-    src = "стрэддл"
-    if not move:
-        move, src = pc * hv20 / 252 ** 0.5, "HV20 — опционов нет"
+    pc, move, iv, hv20, bars, _, src = inputs
     cancel, buy, cont = thesis_levels(t)
     d_lo, d_hi = pc - move, pc + move
     if buy:
@@ -258,7 +283,7 @@ def recompute_cards(now=None, watch_path=None):
         return []
     w = load(watch_path, {"positions": [], "candidates": []})
     quotes = load(QUOTES, {"quotes": {}})["quotes"]
-    out, today = [], et.date().isoformat()
+    out, changed, today = [], False, et.date().isoformat()
     for i, c in enumerate(w["candidates"]):
         if c.get("method") != "day" or (c.get("card_day") == today and c.get("open_card")):
             continue
@@ -277,20 +302,30 @@ def recompute_cards(now=None, watch_path=None):
             p["ref"] = day_ref(p["ticker"], et)
         except Exception:
             continue
-        r, sign = p["ref"], (-1 if p["kind"] == "put" else 1)
+        changed = True
+        r, sign, q = p["ref"], (-1 if p["kind"] == "put" else 1), quotes.get(p["ticker"]) or {}
         jlog({"type": "ref", "ticker": p["ticker"], "side": sign, **r}, now)
+        if passed(r, sign, q.get("low"), q.get("high")):
+            continue
         out.append(f"🛡 {p['ticker']}: ожидаемый {'хай' if sign > 0 else 'лой'} дня ≈{r['pc'] + sign * r['move']:.2f} "
                    f"(закрытие {r['pc']:.2f} ± {r['move']:.2f}) — скажу у него и при признаках разворота")
-    if out:
+    if out or changed:
         save(watch_path, w)
     return out
 
 
+def passed(r, sign, lo, hi):
+    """Ожидаемый экстремум дня уже позади: хай дня выше него (для пута — лой ниже)."""
+    x = hi if sign > 0 else lo
+    return bool(x) and sign * (x - (r["pc"] + sign * r["move"])) > 0
+
+
 def day_ref(t, et):
-    """Ожидаемый ход дня для позиции: {pc, move, day} — по ATM-стрэддлу, без опционов — по HV20."""
+    """Опорный ход дня для позиции: {pc, move, day} — записанный в эту сессию, иначе считаем."""
     import day_profile as dp
-    pc, move, iv, hv20, bars = dp.inputs(t, et)[:5]
-    return {"pc": pc, "move": round(move or pc * hv20 / 252 ** 0.5, 2), "day": et.date().isoformat()}
+    rec = dp.recorded(t, et.date())
+    pc, move = (rec["pc"], rec["move"]) if rec else dp.inputs(t, et)[:2]
+    return {"pc": pc, "move": round(move, 2), "day": et.date().isoformat()}
 
 
 def lamp_rule(row):
@@ -483,13 +518,15 @@ def top(p, s, sign, head, pl, st, et, fire):
     if not ("09:30" <= et.strftime("%H:%M") < at_close("16:00", et.date())):
         return
     r = p.get("ref") if (p.get("ref") or {}).get("day") == et.date().isoformat() else None
-    lo, hi = st["rng"].get(t, [s, s])
-    st["rng"][t] = [min(lo, s), max(hi, s)]
+    q, was = st["_q"][t], st["rng"].get(t, [s, s])       # хай и лой дня — из потока; нет их там — что видели сами
+    lo, hi = st["rng"][t] = [min(q.get("low") or was[0], s), max(q.get("high") or was[1], s)]
+    used = (hi - lo) / r["move"] if r and r["move"] else None
     word = "хай" if sign > 0 else "лой"
     profit = sign * (s - p["spot"]) > 0
-    if r and profit and sign * (s - (r["pc"] + sign * r["move"])) >= -NEAR * s:
-        fire(f"{t}:dayhigh", f"🎯 {head}: у ожидаемого {word}я дня {r['pc'] + sign * r['move']:.2f} · {s:g}{pl()}\n"
-                             f"Ход дня выбран — фиксировать часть? Решение за тобой.")
+    if r and profit and not passed(r, sign, lo, hi) and sign * (s - (r["pc"] + sign * r["move"])) >= -NEAR * s:
+        fire(f"{t}:dayhigh", f"🎯 {head}: у ожидаемого {word[:-1]}я дня {r['pc'] + sign * r['move']:.2f} · {s:g}{pl()}\n"
+                             + ("Ход дня выбран" if used >= 1 else f"Из хода дня пройдено {used:.0%}")
+                             + " — фиксировать часть? Решение за тобой.")
     vw, since = vwap(st, t, st["_q"][t], et)
     if vw is None:
         return
@@ -498,7 +535,6 @@ def top(p, s, sign, head, pl, st, et, fire):
     if not (profit and st["above"].get(t) and sign * (s - vw) < 0):
         return
     why = []
-    used = (st["rng"][t][1] - st["rng"][t][0]) / r["move"] if r and r["move"] else None
     if used is not None and used >= 1:
         why.append(f"ход дня выбран ({used:.1f}×)")
     reg = st.get("live", {}).get("regime")
@@ -515,7 +551,7 @@ def evaluate(w, quotes, st, now):
     day = et.date().isoformat()
     if st.get("day") != day:
         st.update(day=day, fired=[], low={}, vwap={}, below={}, rng={}, above={})
-    for k in ("vwap", "below", "rng", "above"):
+    for k in ("vwap", "below", "rng", "above", "stops"):
         st.setdefault(k, {})
     st["_q"] = quotes
     out = []
@@ -525,7 +561,7 @@ def evaluate(w, quotes, st, now):
         msg = live_regime(load(REGIME, {"rows": []})["rows"], quotes, st, now)
     except (KeyError, ValueError, IndexError):
         msg = None
-    if msg and is_open(et.date()) and "09:25" <= et.strftime("%H:%M") <= at_close("16:05", et.date()):
+    if msg and is_open(et.date()) and "09:25" <= et.strftime("%H:%M") < at_close("16:00", et.date()):
         out.append((f"live:{now.timestamp():.0f}", msg))
         if was == "RISK-OFF" and st["live"]["regime"] != "RISK-OFF":
             st["window"] = now.timestamp()
@@ -534,7 +570,7 @@ def evaluate(w, quotes, st, now):
         mmsg = mvp_change(st, now)
     except (OSError, KeyError, ValueError, TypeError):
         mmsg = None
-    if mmsg and is_open(et.date()) and "09:25" <= et.strftime("%H:%M") <= at_close("16:05", et.date()):
+    if mmsg and is_open(et.date()) and "09:25" <= et.strftime("%H:%M") < at_close("16:00", et.date()):
         out.append((f"mvp:{now.timestamp():.0f}", mmsg))
 
     def fire(key, text):
@@ -542,8 +578,12 @@ def evaluate(w, quotes, st, now):
             st["fired"].append(key)
             out.append((key, text))
 
+    before = lambda t, hm: t.endswith("-USD") or et.strftime("%H:%M") < at_close(hm, et.date())    # крипта — круглые сутки
+
     def price(t):
         q = quotes.get(t) or {}
+        if not before(t, "16:00"):
+            return None
         return q.get("price") if q.get("t") and now.timestamp() - q["t"] <= FRESH else None
 
     for c in w.get("candidates", []):
@@ -552,6 +592,8 @@ def evaluate(w, quotes, st, now):
             continue
         if c.get("break") and s < c["break"]:
             fire(f"{t}:break", f"✗ {t} {s:g} ниже слома {c['break']:g} — тезис под вопросом, вход по плану отменяется?")
+            continue
+        if not before(t, "15:30"):
             continue
         if s <= c["hi"]:
             st["low"][t] = min(st["low"].get(t, s), s)
@@ -570,6 +612,10 @@ def evaluate(w, quotes, st, now):
         t, s = p["ticker"], price(p["ticker"])
         if s is None:
             continue
+        mark = p.get("stop_set") or p["set"]
+        if st["stops"].setdefault(t, mark) != mark:      # стоп новый — прежние предупреждения не в счёт
+            st["stops"][t] = mark
+            st["fired"] = [k for k in st["fired"] if k not in (f"{t}:near", f"{t}:stop")]
         sign = -1 if p["kind"] == "put" else 1
         pl = lambda: f" · P/L {'≈' if p['kind'] != 'stock' else ''}{option_pnl(p, s, now):+,.0f}$"
         head = f"{t} {label(p)} ×{p['qty']}"
@@ -580,7 +626,7 @@ def evaluate(w, quotes, st, now):
         for i, tp in enumerate(p["tps"], 1):
             if sign * (s - tp) >= 0:
                 fire(f"{t}:tp{i}", f"🎯 {head}: тейк {i} {tp:g} · {s:g}{pl()}"
-                                   + (f"\nСтоп в безубыток ({p['spot']:g})? Это решение — командой взял с новым стопом." if i == 1 else ""))
+                                   + (f"\nСтоп в безубыток ({p['spot']:g})? Решение за тобой: стоп {t} {p['spot']:g}" if i == 1 else ""))
         top(p, s, sign, head, pl, st, et, fire)
         if p.get("no_carry") and at_close("15:30", et.date()) <= et.strftime("%H:%M") < at_close("16:00", et.date()):
             fire(f"{t}:carry", f"⏰ {head}: {at_close("15:30", et.date())} — решение по переносу (ты не переносишь) · {s:g}{pl()}")
@@ -718,7 +764,8 @@ def run():
             quotes = load(QUOTES, {"quotes": {}})["quotes"]
             for key, text in evaluate(w, quotes, st, now):
                 try:
-                    news_queue.send(text)
+                    t, kind = key.split(":", 1)
+                    news_queue.send(text, **({"kind": t} if t in ("live", "mvp") else {"ticker": t, "kind": kind}))
                 except Exception:
                     if key in st["fired"]:
                         st["fired"].remove(key)      # не ушло — повторим на следующем круге

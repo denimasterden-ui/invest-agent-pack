@@ -10,7 +10,8 @@ MVP режима. minor = только Low: в календарь и сверк�
 data — прогноз и прошлое значение по каждому показателю. Факта в фиде нет: его ищет Claude после выхода.
 
   python econ_calendar.py          # обновить из фида
-  python econ_calendar.py show     # JSON: сегодня и 2 дня вперёд, со статусом «вышло N мин назад» / «ждём»
+  python econ_calendar.py show     # JSON: now, next_session, known_until — до какого дня календарь известен, events — от сегодня
+                                   # до следующей сессии + 7 дней: время ET и местное, «вышло N мин назад» / «ждём»
 """
 import json
 import os
@@ -19,6 +20,8 @@ import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
+from market_days import LOCAL, clock, session, session_day
 
 ET = ZoneInfo("America/New_York")
 FEED = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
@@ -49,11 +52,19 @@ def pick(feed):
 
 
 def merge(old, new, today):
-    """Новые события поверх старых (по id), старше KEEP_DAYS — выкинуть."""
+    """Новая загрузка заменяет свою неделю целиком: релиз могли перенести. Старше KEEP_DAYS — выкинуть."""
     lo = (today - timedelta(days=KEEP_DAYS)).isoformat()
-    out = {e["id"]: e for e in old if e["at"] >= lo}
-    out.update({e["id"]: e for e in new})
-    return sorted(out.values(), key=lambda e: e["at"])
+    end = known_until(new)
+    start = end and end - timedelta(days=6)
+    return sorted([e for e in old if e["at"] >= lo and not (end and start.isoformat() <= e["at"][:10] <= end.isoformat())] + new, key=lambda e: e["at"])
+
+
+def known_until(auto):
+    """Суббота последней загруженной недели: фид отдаёт только текущую, с воскресенья по субботу."""
+    if not auto:
+        return None
+    d = datetime.fromisoformat(max(e["at"] for e in auto)).date()
+    return d + timedelta(days=(5 - d.weekday()) % 7)
 
 
 def events(manual, path=None, key_only=False, minor=False):
@@ -77,17 +88,25 @@ def show(evs, now, days=2):
         if not 0 <= (at.date() - now.date()).days <= days:
             continue
         ago = int((now - at).total_seconds() // 60)
-        out.append({"id": e["id"], "at": e["at"], "label": e["label"], "minor": e.get("minor", False),
+        out.append({"id": e["id"], "at": e["at"], "local": f"{at.astimezone(LOCAL):%d.%m %H:%M %Z}", "label": e["label"], "minor": e.get("minor", False),
                     "due": 0 <= ago <= 60 or (ago >= 0 and at.date() == now.date() and now.strftime("%H:%M") < "10:00"),
                     "status": f"вышло {ago} мин назад" if ago >= 0 else "ждём", "released_min": ago if ago >= 0 else None,
                     "data": e.get("data") or [], "expects": e.get("expects") or {}})
     return out
 
 
+def report(manual, now, path=None):
+    """Для Сводки, Пульса и Итога: следующая сессия, до какого дня календарь известен, события до неё + 7 дней."""
+    path, nxt = Path(path or CAL), session_day(now)
+    until = known_until(json.loads(path.read_text())) if path.exists() else None
+    return {"now": clock(now), "next_session": session(nxt), "known_until": until and until.isoformat(),
+            "events": show(events(manual, path, minor=True), now, (nxt - now.date()).days + 7)}
+
+
 def main():
     if sys.argv[1:2] == ["show"]:
         hq = json.loads(Path(__file__).with_name("hq.json").read_text())
-        print(json.dumps(show(events(hq["events"], minor=True), datetime.now(ET)), ensure_ascii=False, indent=1))
+        print(json.dumps(report(hq["events"], datetime.now(ET)), ensure_ascii=False, indent=1))
         return
     req = urllib.request.Request(FEED, headers={"User-Agent": "Mozilla/5.0"})
     new = pick(json.load(urllib.request.urlopen(req, timeout=30)))

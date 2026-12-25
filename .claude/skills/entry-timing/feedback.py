@@ -3,19 +3,23 @@
   python feedback.py poll        # cron: забрать новые сообщения чата, записать в FEEDBACK_FILE, коротко подтвердить
   python feedback.py new         # JSON: ещё не разобранные (Пульс/Ретро разбирают и помечают)
   python feedback.py done --ids 12,13
+  python feedback.py cmd         # одна команда на stdin → ответ: так её передаёт чат торговли
 
-Строгие команды охраны («смотрю…», «взял…», «закрыл…», «снять…», «охрана») разбирает rt_watch.handle сразу,
+Telegram и чат проходят один разбор — execute. Команды охраны («смотрю…», «взял…», «стоп…», «закрыл…», «снять…», «охрана») —
+rt_watch.handle,
 «что изменилось [за N дней | за неделю]» — dynamics.ask,
 «да <событие>» / «нет <событие>» по черновику вердикта — hq.answer:
 ответ — в чат, сделка — в TRADES_FILE; в журнал обратной связи они идут уже разобранными.
 Берутся только сообщения из TG_CHAT_ID (личный чат с ботом). Вебхук у бота не должен быть включён —
 иначе getUpdates не работает. Разбор (сделка, оценка Пульса, идея) — суждение Claude, здесь только транспорт.
 """
+import fcntl
 import json
 import os
 import sys
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -24,6 +28,7 @@ FEEDBACK = Path(os.environ.get("FEEDBACK_FILE", Path.home() / ".cache/invest-new
 OFFSET = FEEDBACK.with_suffix(".offset")
 DONE = FEEDBACK.with_suffix(".done")
 POLL = FEEDBACK.with_suffix(".poll")   # отметка «поллер жив» для health.py
+LOCK = FEEDBACK.with_suffix(".lock")   # охрану и журнал сделок одновременно правит кто-то один: Telegram или чат
 TRADES = Path(os.environ.get("TRADES_FILE", FEEDBACK.parent / "trades.jsonl"))   # журнал сделок (вне пака)
 
 
@@ -48,19 +53,41 @@ def keep(updates, chat):
 
 
 def journal_trade(t):
-    """Вход — новая строка; выход («exit» без id) — в последнюю открытую сделку по тикеру."""
+    """Вход — новая строка; выход (без id: «exit» — полный, «exits» — части) — в последнюю открытую сделку по тикеру."""
     rows_ = [json.loads(x) for x in TRADES.read_text().splitlines() if x.strip()] if TRADES.exists() else []
     if "id" in t:
         rows_.append(t)
     else:
         for r in reversed(rows_):
             if r["ticker"] == t["ticker"] and not (r.get("exit") or {}).get("ts"):
-                r["exit"] = t["exit"]
+                r.update({k: t[k] for k in ("exits", "exit") if k in t})
                 break
         else:
             return
     TRADES.parent.mkdir(parents=True, exist_ok=True)
     TRADES.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows_))
+
+
+@contextmanager
+def alone():
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with LOCK.open("w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+
+
+def execute(text):
+    """Команда Дениса → ответ (сделка записана в журнал); не команда → None."""
+    import dynamics
+    import hq
+    import rt_watch
+    with alone():
+        if ans := dynamics.ask(text) or hq.answer(text):
+            return ans
+        reply, trade = rt_watch.handle(text) or (None, None)
+        if trade:
+            journal_trade(trade)
+        return reply
 
 
 def rows():
@@ -77,20 +104,14 @@ def main(argv):
         ups = api("getUpdates", offset=off, timeout=0)
         got = keep(ups, os.environ["TG_CHAT_ID"])
         FEEDBACK.parent.mkdir(parents=True, exist_ok=True)
-        import dynamics
-        import hq
         import rt_watch
         free, cmds = [], []
         for g in got:
-            ans = dynamics.ask(g["text"]) or hq.answer(g["text"])
-            res = (ans, None) if ans else rt_watch.handle(g["text"])
-            if res is None:
+            reply = execute(g["text"])
+            if reply is None:
                 free.append(g)
                 continue
-            reply, trade = res
             news_queue.send(reply)
-            if trade:
-                journal_trade(trade)
             cmds.append(g["id"])
         if got:
             with FEEDBACK.open("a") as fh:
@@ -99,7 +120,9 @@ def main(argv):
         if cmds:
             done = set(json.loads(DONE.read_text())) if DONE.exists() else set()
             DONE.write_text(json.dumps(sorted(done | set(cmds))))
-        for text in rt_watch.recompute_cards():       # карточки метода дня — пересчёт на открытии
+        with alone():
+            cards = rt_watch.recompute_cards()        # карточки метода дня — пересчёт на открытии
+        for text in cards:
             news_queue.send(text)
         if free:
             news_queue.send(f"📝 Принял {len(free)} — разберу в ближайшем Пульсе, итог дня — в Ретро.", silent=True)
@@ -108,6 +131,12 @@ def main(argv):
         POLL.write_text(datetime.now(timezone.utc).isoformat(timespec="minutes"))
         print(f"новых сообщений {len(got)}")
         return 0
+    if cmd == "cmd":
+        text = sys.stdin.read().strip()
+        reply = execute(text) if text and "\n" not in text else None
+        print(reply or "✗ не команда. По одной строке: смотрю XYZ [зона 95-98 слом 90] · взял XYZ 105C 16.01 x2 @3.20 стоп 97 тейк 104 [перенос нет] · "
+                       "стоп XYZ 98 · закрыл XYZ [N] @2.70 · снять XYZ · охрана · да/нет <событие>")
+        return 0 if reply else 2
     done = set(json.loads(DONE.read_text())) if DONE.exists() else set()
     if cmd == "new":
         print(json.dumps([r for r in rows() if r["id"] not in done], ensure_ascii=False, indent=1))

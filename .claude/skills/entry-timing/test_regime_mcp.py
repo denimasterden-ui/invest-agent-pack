@@ -17,7 +17,7 @@ class TestSchedule(unittest.TestCase):
         self.assertEqual(len(rows), 15)
         self.assertEqual((rows[0]["et"], rows[-1]["et"]), ("09:37", "16:37"))
         self.assertEqual(rows[0]["msk"], "17:37")
-        self.assertEqual(rows[-1]["local"], "24.11 04:37")
+        self.assertEqual(rows[-1]["local"], "24.11 05:37")
         self.assertIn("фиксация", rows[-1]["kind"])
 
     def test_summer_time_keeps_same_et_window(self):

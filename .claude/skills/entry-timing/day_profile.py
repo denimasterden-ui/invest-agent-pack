@@ -3,7 +3,7 @@
   python day_profile.py AVGO [MU ...]          # JSON по бумагам на сейчас
 
 По бумаге:
-  implied_move — ожидаемый ход дня по ATM-стрэддлу ближней экспирации, приведённый к одному дню (≈ стрэддл/√дней);
+  implied_move — опорный ход дня: один на сессию, для охраны, карточки, профиля и Пульса (inputs);
   zones        — вчерашнее закрытие ± implied_move: где рынок «ждёт» хай и лой дня;
   or30         — диапазон первых 30 минут; vwap; type — тип дня по OR30 и VWAP:
                  тренд вверх / тренд вниз (вышли из OR30 и держимся по ту же сторону VWAP), разворот (вышли и вернулись
@@ -26,6 +26,7 @@ from tv_quotes import QUOTES
 
 ET = ZoneInfo("America/New_York")
 MISMATCH = Path.home() / ".cache" / "invest-regime" / "price_mismatch.jsonl"
+MOVES = Path.home() / ".cache" / "invest-regime" / "day_moves.jsonl"      # опорный ход: первая запись дня по бумаге — для всех
 
 
 def profile(bars, prev_close, implied_move, iv=None, hv20=None, now=None):
@@ -77,11 +78,27 @@ def hv_ex_gap(closes):
 
 
 def fetch(ticker, now):
-    prev_close, move, iv, hv20, bars, src = inputs(ticker, now)
+    prev_close, move, iv, hv20, bars, src, move_src = inputs(ticker, now)
     check_close(ticker, prev_close, now)
     out = {"source": src, **profile(bars, prev_close, move, iv, hv20, now)}
+    out["move_source"] = move_src
     out["stale_iv"] = not (is_open(now.date()) and "09:30" <= now.strftime("%H:%M") < at_close("16:00", now.date()))
     return out
+
+
+def recorded(ticker, day):
+    """Опорный ход дня, записанный первым запросом сессии: {day, ticker, pc, move, src, at} или None."""
+    rows = map(json.loads, MOVES.read_text().splitlines()) if MOVES.exists() else ()
+    return next((r for r in rows if r["ticker"] == ticker and r["day"] == day.isoformat()), None)
+
+
+def full_day(straddle, expiry, now):
+    """Стрэддл → ход полной сессии: делим на √(остаток сегодняшней сессии + торговые дни до экспирации)."""
+    day, mins = now.date(), lambda hm: int(hm[:2]) * 60 + int(hm[3:])
+    end = mins(at_close("16:00", day))
+    left = min((end - mins(now.strftime("%H:%M"))) / (end - mins("09:30")), 1)
+    after = sum(is_open(day + timedelta(days=i)) for i in range(1, (expiry - day).days + 1))
+    return straddle / math.sqrt(left + after)
 
 
 def check_close(ticker, prev_close, now, quotes=None):
@@ -118,7 +135,8 @@ def fill_last_close(daily, day, fetch_m5):
 
 
 def inputs(ticker, now):
-    """Сырьё профиля: (вчерашнее закрытие, ожидаемый ход дня, ATM IV, HV20, 5-минутки сегодня). До открытия bars = []."""
+    """Сырьё профиля: (вчерашнее закрытие, опорный ход дня, ATM IV, HV20, 5-минутки сегодня, источник цен, источник хода).
+    До открытия bars = []. Ход считается один раз: первый запрос сессии его записывает, остальные берут запись."""
     import yfinance as yf
     t = yf.Ticker(ticker)           # опционы — только здесь; цены — TradingView, Yahoo — резерв
     day = now.date()
@@ -133,7 +151,8 @@ def inputs(ticker, now):
     m = m[(m.index.date == day) & (m.index.strftime("%H:%M") >= "09:30") & (m.index.strftime("%H:%M") < "16:00")]
     bars = [(i.to_pydatetime(), float(r.Open), float(r.High), float(r.Low), float(r.Close), float(r.Volume))
             for i, r in m.iterrows()]
-    move = iv = None
+    iv, hm = None, now.strftime("%H:%M")
+    move, move_src = prev_close * hv20 / math.sqrt(252), "HV20 — опционов нет"
     exps = [e for e in t.options if date.fromisoformat(e) >= day]
     if exps:
         ch = t.option_chain(exps[0])
@@ -141,10 +160,21 @@ def inputs(ticker, now):
         mid = lambda df: float(((df.bid + df.ask) / 2).where((df.bid > 0) & (df.ask > 0), df.lastPrice).iloc[0])
         c = ch.calls.iloc[(ch.calls.strike - spot).abs().argsort()[:1]]
         p = ch.puts.iloc[(ch.puts.strike - spot).abs().argsort()[:1]]
-        days = max((date.fromisoformat(exps[0]) - day).days, 0) + 1
-        move = (mid(c) + mid(p)) / math.sqrt(days)
+        if hm < at_close("15:00", day):
+            move, move_src = full_day(mid(c) + mid(p), date.fromisoformat(exps[0]), now), "стрэддл"
+        else:
+            move_src = "HV20 — до закрытия меньше часа"
         iv = float((c.impliedVolatility.iloc[0] + p.impliedVolatility.iloc[0]) / 2) or None
-    return prev_close, move, iv, hv20, bars, src
+    if is_open(day) and "09:30" <= hm < at_close("16:00", day):
+        if not recorded(ticker, day):
+            check_close(ticker, prev_close, now)
+            MOVES.parent.mkdir(parents=True, exist_ok=True)
+            with MOVES.open("a") as f:
+                f.write(json.dumps({"day": day.isoformat(), "ticker": ticker, "pc": prev_close, "move": move, "src": move_src,
+                                    "at": now.isoformat(timespec="seconds")}, ensure_ascii=False) + "\n")
+        rec = recorded(ticker, day)
+        prev_close, move, move_src = rec["pc"], rec["move"], rec["src"]
+    return prev_close, move, iv, hv20, bars, src, move_src
 
 
 def main(argv):

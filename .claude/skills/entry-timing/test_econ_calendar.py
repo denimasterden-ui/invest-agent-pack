@@ -72,6 +72,23 @@ class Calendar(unittest.TestCase):
         self.assertEqual(out[0]["id"], "cal-2026-12-10T08:30")
         self.assertEqual(len(out), 4)
 
+    def test_new_load_replaces_its_week(self):
+        """Релиз перенесли внутри недели — старая дата не остаётся рядом с новой; прошлая неделя цела."""
+        row = lambda at, title="Unemployment Claims": {"title": title, "country": "USD", "date": f"{at}T08:30:00-05:00", "impact": "Medium"}
+        old = ec.pick([row("2026-12-17"), row("2026-12-24")])
+        out = ec.merge(old, ec.pick([row("2026-12-23")]), date(2026, 12, 23))
+        self.assertEqual([e["at"][:10] for e in out], ["2026-12-17", "2026-12-23"])
+        self.assertEqual(ec.merge(old, [], date(2026, 12, 23)), old)                    # пустой ответ фида ничего не стирает
+
+    def test_report_next_session_horizon_and_known_until(self):
+        manual = [{"id": "fomc", "at": "2026-12-30T14:00", "label": "Протокол", "expects": {}}, {"id": "far", "at": "2027-01-08T08:30", "label": "NFP", "expects": {}}]
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "calendar.json"
+            p.write_text(json.dumps(ec.pick([{"title": "Final GDP q/q", "country": "USD", "date": "2026-12-23T08:30:00-05:00", "impact": "High"}])))
+            r = ec.report(manual, datetime(2026, 12, 24, 13, 55, tzinfo=ec.ET), p)
+        self.assertEqual((r["next_session"]["date"], r["known_until"]), ("2026-12-28", "2026-12-26"))
+        self.assertEqual([(e["label"], e["local"]) for e in r["events"]], [("Протокол", "31.12 03:00 UTC+8")])
+
 
 if __name__ == "__main__":
     unittest.main()

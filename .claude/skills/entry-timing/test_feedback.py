@@ -34,6 +34,80 @@ class Trades(unittest.TestCase):
         rows = [json.loads(x) for x in f.read_text().splitlines()]
         self.assertEqual((len(rows), rows[0]["exit"]["price"]), (1, 2))
 
+    def test_parts_then_full_exit(self):
+        import tempfile
+        from unittest import mock
+        f = Path(tempfile.mkdtemp()) / "trades.jsonl"
+        part = [{"ts": "t1", "qty": 3, "price": 4.4}]
+        with mock.patch.object(fb, "TRADES", f):
+            fb.journal_trade({"id": "a", "ticker": "XYZ", "qty": 5, "entry": {"price": 3}})
+            fb.journal_trade({"ticker": "XYZ", "exits": part})
+            row = json.loads(f.read_text())
+            self.assertEqual((row["exits"], row["qty"], "exit" in row), (part, 5, False))
+            fb.journal_trade({"ticker": "XYZ", "exits": part + [{"ts": "t2", "qty": 2, "price": 2.4}], "exit": {"ts": "t2", "price": 3.6}})
+        row = json.loads(f.read_text())
+        self.assertEqual((row["exit"]["price"], len(row["exits"])), (3.6, 2))
+
+
+class OneDoor(unittest.TestCase):
+    """Телеграм и чат торговли: один разбор, одинаковый ответ и журнал."""
+    def setUp(self):
+        import tempfile
+        from unittest import mock
+        import hq
+        import rt_watch as rw
+        self.tmp = Path(tempfile.mkdtemp())
+        q = self.tmp / "quotes.json"
+        q.write_text(json.dumps({"quotes": {"XYZ": {"price": 100.0}}}))
+        for m, kw in ((fb, {"TRADES": self.tmp / "trades.jsonl", "FEEDBACK": self.tmp / "f.jsonl", "OFFSET": self.tmp / "f.offset", "DONE": self.tmp / "f.done",
+                            "POLL": self.tmp / "f.poll", "LOCK": self.tmp / "f.lock"}),
+                      (rw, {"WATCH": self.tmp / "w.json", "QUOTES": q, "JOURNAL": self.tmp / "j.jsonl", "STATE": self.tmp / "s.json"}),
+                      (hq, {"answer": lambda text: "✓ принято" if text == "да mu-fq1" else None})):
+            p = mock.patch.multiple(m, **kw)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def cmd(self, text):
+        import contextlib
+        import io
+        from unittest import mock
+        out = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO(text)), contextlib.redirect_stdout(out):
+            code = fb.main(["cmd"])
+        return code, out.getvalue().strip()
+
+    def telegram(self, text):
+        from unittest import mock
+        import news_queue
+        sent, ups = [], [{"update_id": 1, "message": {"message_id": 1, "date": 1, "chat": {"id": 42}, "text": text}}]
+        with mock.patch.object(fb, "api", lambda *a, **k: ups), mock.patch.dict("os.environ", {"TG_CHAT_ID": "42"}), \
+                mock.patch.object(news_queue, "send", lambda t, **k: sent.append(t)), mock.patch.object(news_queue, "load_env"):
+            fb.main(["poll"])
+        return sent
+
+    def test_same_reply_and_journal_both_ways(self):
+        strip = lambda: [{k: v for k, v in json.loads(x).items() if k not in ("entry", "exit")} for x in fb.TRADES.read_text().splitlines()]
+        day = ["взял XYZ x10 @100 стоп 97 тейк 104", "стоп XYZ 98", "закрыл XYZ 4 @102", "закрыл XYZ @103", "смотрю XYZ зона 95-98 слом 90",
+               "охрана", "снять XYZ", "да mu-fq1"]
+        chat = [self.cmd(x)[1] for x in day]
+        first = strip()
+        fb.TRADES.unlink()
+        self.assertEqual([self.telegram(x)[0] for x in day], chat)
+        self.assertEqual([[(e["qty"], e["price"]) for e in t["exits"]] for t in strip()], [[(4, 102.0), (6, 103.0)]])
+        self.assertEqual(len(first), len(strip()))
+        self.assertTrue(all(x[0] in "🛡✅👀П✓" for x in chat), chat)
+
+    def test_not_a_command_or_two_lines(self):
+        code, out = self.cmd("думаю взять xyz")
+        self.assertEqual((code, "смотрю XYZ" in out, "стоп XYZ" in out), (2, True, True))
+        self.assertEqual(self.cmd("снять XYZ\nснять ABC")[0], 2)
+        self.assertEqual(self.cmd("")[0], 2)
+
+    def test_special_characters_stay_text(self):
+        for x in ("снять XYZ; touch pwned", "снять $(touch pwned)", "снять `id`", "взял XYZ' \"x\" | cat", "снять XYZ && id"):
+            self.assertEqual(self.cmd(x)[0], 2, x)
+        self.assertFalse(fb.TRADES.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

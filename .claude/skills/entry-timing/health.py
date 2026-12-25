@@ -137,7 +137,7 @@ def checks(now, offsets):
                    if a is None or a > 40 else None)
     if "09:45" <= hm <= till("16:50"):   # движок пишет в лог карточку слота раз в 30 мин; вне сессии молчит (Ретро 17.12)
         out.append(stale("движок MVP", LOGS[3], now, 40) or blind_engine(day))
-    if "10:00" <= hm <= till("16:55"):   # Пульс: слот каждые 30 мин, досылка через 20 — тишина >40 мин значит, не ушло ничего
+    if "10:00" <= hm <= till("16:20"):   # Пульс: слот каждые 30 мин до закрытия, досылка через 20 — тишина >40 мин значит, не ушло ничего
         deliv = [json.loads(x) for x in DELIVERIES.read_text().splitlines() if x.strip()] if DELIVERIES.exists() else []
         last = max((datetime.fromisoformat(r["ts"]) for r in deliv if r["how"] == "server" or r.get("outbox")), default=None)
         gap = (now - last).total_seconds() / 60 if last else None
@@ -150,7 +150,7 @@ def checks(now, offsets):
         out.append(("Сводка", "не ушла ни от Claude, ни запасной версией"))
     # Качество Пульса: Claude отработал (rc=0), но в часы рынка решил «вне сессии» — слот потерян молча
     idle = [r for r in runs(day) if r["task"] == "pulse" and "вне сессии" in (r.get("result") or "")
-            and "09:45" <= f"{datetime.fromisoformat(r['ts']).astimezone(ET):%H:%M}" <= till("16:50")]
+            and "09:45" <= f"{datetime.fromisoformat(r['ts']).astimezone(ET):%H:%M}" < till("16:00")]
     if idle:
         out.append(("качество Пульса", "Claude ответил «вне сессии» в часы рынка: "
                     + ", ".join(f"{datetime.fromisoformat(r['ts']).astimezone(ET):%H:%M}" for r in idle[-3:])))

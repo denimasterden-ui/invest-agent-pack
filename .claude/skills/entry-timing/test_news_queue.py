@@ -39,7 +39,7 @@ class Queue(unittest.TestCase):
     def test_released_data_must_be_in_pulse(self):
         import io
         now = datetime(2026, 12, 23, 14, 43, tzinfo=timezone.utc)
-        text = "📊 Пульс 09:43 ET · 21:43 +07\nБез изменений"
+        text = "📊 Пульс 09:43 ET · 22:43 UTC+8\nБез изменений"
         clock = unittest.mock.Mock(wraps=datetime, now=lambda tz=None: now)
         with unittest.mock.patch.object(nq, "due_events", lambda n: ["PCE"]), unittest.mock.patch.object(nq, "datetime", clock):
             with unittest.mock.patch.object(sys, "stdin", io.StringIO(text)):
@@ -56,10 +56,35 @@ class Queue(unittest.TestCase):
         self.assertEqual("".join(nq.parts("y" * 9000)), "y" * 9000)
         self.assertEqual(nq.parts("коротко"), ["коротко"])
 
+    def publish(self, text, *args):
+        import io
+        sys.stdin = io.StringIO(text)
+        return nq.main(["publish", "--dry", *args])
+
+    def test_pending_gives_the_clock_for_the_header(self):
+        import contextlib
+        import io
+        import json
+        out, tmp = io.StringIO(), Path("/nonexistent")
+        with unittest.mock.patch.multiple(nq, STORIES=tmp, PUBLISHED=tmp, BOARD=tmp, OUTBOX=tmp), contextlib.redirect_stdout(out):
+            nq.main(["pending"])
+        self.assertRegex(json.loads(out.getvalue())["now"], r"^\d\d:\d\d ET · \d\d:\d\d UTC\+8$")
+
+    def test_wrong_weekday_is_refused(self):
+        self.assertEqual(self.publish("🌙 Итог\nПятница 26.12.2026: событий нет"), 8)
+        self.assertEqual(self.publish("🌙 Итог\nПонедельник 28.12.2026: событий нет"), 0)
+
+    def test_retro_cannot_deny_a_signal_that_was_sent(self):
+        got = [{"id": "a", "ticker": "XYZ", "signals": [{"at": "10:07", "kind": "tp1", "text": "🎯"}]}, {"id": "b", "ticker": "ABC", "signals": []}]
+        with unittest.mock.patch.object(nq, "trade_signals", lambda now: got):
+            self.assertEqual(self.publish("🔁 Ретро\n• XYZ: факт +10$ · сигнала на выход не было", "--tag", "retro"), 9)
+            self.assertEqual(self.publish("🔁 Ретро\n• XYZ: вышел сам, сигналов не было", "--tag", "retro"), 9)
+            self.assertEqual(self.publish("🔁 Ретро\n• XYZ: сигнал был в 10:07\n• ABC: сигнала не было", "--tag", "retro"), 0)
+
     def test_old_pulse_text_is_refused(self):
         now = datetime(2026, 12, 22, 21, 13, tzinfo=timezone.utc)      # 16:13 ET
-        self.assertEqual(nq.stale_minutes("📊 Пульс 11:12 ET · 23:12 +07\n…", now), 301)
-        self.assertLessEqual(nq.stale_minutes("📊 Пульс 16:07 ET · 04:07 +07", now), 20)
+        self.assertEqual(nq.stale_minutes("📊 Пульс 11:12 ET · 00:12 UTC+8\n…", now), 301)
+        self.assertLessEqual(nq.stale_minutes("📊 Пульс 16:07 ET · 05:07 UTC+8", now), 20)
         self.assertEqual(nq.stale_minutes("🔁 Ретро дня 22.12", now), 0)
 
     def test_publish_dry_needs_text(self):
@@ -84,6 +109,20 @@ class Queue(unittest.TestCase):
             self.assertEqual([x["file"] for x in nq.outbox_items()], [old.name, fresh.name])
             self.assertEqual(nq.stale_outbox(NOW, 15), [old])
 
+
+    def test_slots_after_close_are_not_sent(self):
+        """Слот 13:07 короткого дня читает Итог; запасным путём он не уходит, через 2 часа убирается."""
+        import os
+        import tempfile
+        tmp, sent = Path(tempfile.mkdtemp()), []
+        for name, age in (("20261224T1237-1-regime.txt", 90), ("20261224T1307-1-regime.txt", 60), ("20261223T1607-1-regime.txt", 125)):
+            (tmp / name).write_text(name)
+            os.utime(tmp / name, (0, datetime.now(timezone.utc).timestamp() - age * 60))
+        with unittest.mock.patch.multiple(nq, OUTBOX=tmp, DELIVERIES=tmp / "d.jsonl", send=lambda t, *a, **k: sent.append(t), load_env=lambda: None):
+            nq.main(["flush", "--older", "20"])
+            nq.main(["flush", "--older", "20"])
+        self.assertEqual((len(sent), "T1237" in sent[0], "T1307" in sent[0], "T1607" in sent[0]), (1, True, False, False))
+        self.assertEqual([f.name for f in tmp.glob("*.txt")], ["20261224T1307-1-regime.txt"])
 
     def test_delivery_logged_claude_and_server(self):
         import io

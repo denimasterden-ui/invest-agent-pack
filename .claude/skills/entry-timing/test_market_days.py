@@ -26,6 +26,23 @@ class MarketDays(unittest.TestCase):
         self.assertEqual(md.next_open(XMAS_EVE), date(2026, 12, 28))
         self.assertEqual((md.at_close("16:00", XMAS_EVE), md.at_close("16:00", date(2026, 12, 23))), ("13:00", "16:00"))
 
+    def test_next_session_and_local_time(self):
+        s = md.session(md.session_day(et(XMAS_EVE, 13, 55)))
+        self.assertEqual((s["date"], s["weekday"], s["text"]), ("2026-12-28", "понедельник", "понедельник 28.12, 09:30–16:00 ET (22:30–05:00 UTC+8)"))
+        self.assertEqual(md.session(XMAS_EVE)["text"], "четверг 24.12, 09:30–13:00 ET (22:30–02:00 UTC+8), короткий день")
+        self.assertEqual(md.session_day(et(XMAS_EVE, 8)), XMAS_EVE)
+        self.assertEqual(md.clock(et(XMAS_EVE, 13)), "13:00 ET · 02:00 UTC+8")
+
+    def test_weekday_must_match_the_date(self):
+        now = et(XMAS_EVE, 13, 55)
+        bad = lambda text: md.wrong_dates(text, now)
+        self.assertEqual(bad("25.12 биржа закрыта. Пятница 26.12: обычный ход 7388–7478."), ["«Пятница 26.12»: 26.12 — суббота"])
+        self.assertEqual(bad("понедельник, 28.12 · 28.12 (пн) · в четверг 24 декабря · до пятницы 01.01 · 30.12, среда"), [])
+        self.assertEqual(bad("28.12 (вторник)"), ["«28.12 (вторник)»: 28.12 — понедельник"])
+        self.assertEqual(bad("в среду 31 декабря"), ["«среду 31 декабря»: 31.12 — четверг"])
+        self.assertEqual(bad("24.12, пятница 25.12"), [])                      # день недели относится к дате после него
+        self.assertEqual(bad("в пятницу 10.05% и 5.03, среда без даты, четверг 7431.12"), [])
+
     def test_list_not_running_out(self):
         self.assertGreater(md.LAST - date.today(), timedelta(days=60), "дополни HOLIDAYS и SHORT на следующий год")
 
