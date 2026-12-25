@@ -70,6 +70,11 @@ class Layers(unittest.TestCase):
         for x in d["layers"]:
             self.assertTrue(x["why"] and x["changes"] and x["means"])
         self.assertNotIn("nan", L.text(d))
+        c, top = b["Close"]["^GSPC"], d["layers"][2]
+        self.assertTrue(top["why"][0].endswith(f"диапазона {L.f(c.iloc[-26:-1].min())}–{L.f(c.iloc[-26:-1].max())}"), top["why"])
+        chips = d["layers"][1]
+        self.assertEqual(list(chips["terms"]), ["день", "неделя", "10 дней"])
+        self.assertIn("за неделю чипы", chips["week"])
         for m in ("добавляют", "нейтрально", "забирают"):
             for t in ("идут", "стоят", "уходят"):
                 for i in ("вышел вверх", "вышел вниз", "отбит от верха", "отскочил от низа", "держит", "в движении", "поднялся к верху", "упал к низу"):

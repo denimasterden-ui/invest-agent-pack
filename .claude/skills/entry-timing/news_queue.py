@@ -29,9 +29,10 @@ from market_days import at_close, clock, wrong_dates
 
 HERE = Path(__file__).parent
 STORIES = Path.home() / ".cache" / "invest-news" / "stories.json"
+ITOG_MAX = 3900
 PUBLISHED = Path.home() / ".cache" / "invest-news" / "published.json"
 DELIVERIES = Path.home() / ".cache" / "invest-news" / "deliveries.jsonl"   # кто отправил слот — для health.py / «Ретро»
-SENT = Path.home() / ".cache" / "invest-news" / "sent.jsonl"               # каждое ушедшее сообщение — для сверки дня и «Ретро»
+SENT = HERE / "sent.jsonl"      # каждое ушедшее сообщение — для сверки дня, чата и «Ретро»; рядом со скриптом: сервису охраны ~/.cache закрыт на запись
 BOARD = Path(os.environ.get("BOARD_FILE", HERE / "board.json"))
 OUTBOX = Path(os.environ.get("TG_OUTBOX", HERE / "outbox"))
 SIGN_KEYS = ("price", "chg_pct", "signal_label", "base_label", "p_iv15", "group")
@@ -106,6 +107,10 @@ def send(text, silent=False, **meta):
                                  "source": Path(sys.argv[0]).stem, **meta, "text": text}, ensure_ascii=False) + "\n")
     except OSError as e:                      # журнал не важнее сообщения
         print(f"журнал отправленного: {e}", file=sys.stderr)
+
+
+def sent_rows():
+    return [json.loads(x) for x in SENT.read_text().splitlines() if x.strip()] if SENT.exists() else []
 
 
 def post(text, silent):
@@ -223,6 +228,9 @@ def main(argv):
         if tag == "retro" and (bad := denied(text, trade_signals(now))):
             print("НЕ ОТПРАВЛЕНО: сигналы были — " + "; ".join(f"{x} → {', '.join(s['at'] + ' ' + s['kind'] for s in y)}" for x, y in bad))
             return 9
+        if tag == "itog" and len(text) > ITOG_MAX:
+            print(f"НЕ ОТПРАВЛЕНО: {len(text)} знаков, а можно {ITOG_MAX} — иначе сообщение разобьётся на два. Сократи и повтори")
+            return 10
         names = [n for n in (argv[argv.index("--outbox") + 1].split(",") if "--outbox" in argv else []) if n]
         if names and not any((OUTBOX / Path(n).name).exists() for n in names):   # мак и сервер: публикует первый
             print("слот уже опубликован (файлов ящика нет) — второй раз не отправляю")

@@ -5,7 +5,7 @@
   python feedback.py done --ids 12,13
   python feedback.py cmd         # одна команда на stdin → ответ: так её передаёт чат торговли
 
-Telegram и чат проходят один разбор — execute. Команды охраны («смотрю…», «взял…», «стоп…», «закрыл…», «снять…», «охрана») —
+Telegram и чат проходят один разбор — execute. Команды охраны («смотрю…», «взял…», «стоп…», «закрыл…», «снять…», «охрана», «что по бумагам», «повторы вкл|выкл») —
 rt_watch.handle,
 «что изменилось [за N дней | за неделю]» — dynamics.ask,
 «да <событие>» / «нет <событие>» по черновику вердикта — hq.answer:
@@ -135,7 +135,7 @@ def main(argv):
         text = sys.stdin.read().strip()
         reply = execute(text) if text and "\n" not in text else None
         print(reply or "✗ не команда. По одной строке: смотрю XYZ [зона 95-98 слом 90] · взял XYZ 105C 16.01 x2 @3.20 стоп 97 тейк 104 [перенос нет] · "
-                       "стоп XYZ 98 · закрыл XYZ [N] @2.70 · снять XYZ · охрана · да/нет <событие>")
+                       "стоп XYZ 98 · закрыл XYZ [N] @2.70 · снять XYZ · охрана · что по бумагам · что по XYZ · повторы вкл|выкл · да/нет <событие>")
         return 0 if reply else 2
     done = set(json.loads(DONE.read_text())) if DONE.exists() else set()
     if cmd == "new":

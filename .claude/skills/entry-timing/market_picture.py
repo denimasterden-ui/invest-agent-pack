@@ -3,7 +3,8 @@
   python market_picture.py                      # JSON на сейчас
   python market_picture.py --asof 2026-12-22    # как было бы после закрытия этого дня
 
-Диапазон — закрытия S&P 500 за 25 сессий. «пила» — цена в нём минимум дважды была и у низа, и у верха (крайние 20%,
+Диапазон — закрытия S&P 500 за 25 сессий до последней: сама она границу не двигает, иначе новый верх всегда «+0%» (24.12).
+record — максимум закрытия за всю историю. «пила» — цена в нём минимум дважды была и у низа, и у верха (крайние 20%,
 между касаниями — другой край). Частоты — та же ширина и та же треть диапазона в истории с 1990 года: где цена
 оказалась через 20 сессий, рядом та же доля для любого дня — без неё частота ничего не значит.
 Обычный ход — 68% случаев при близком VIX. Частоты — не вероятности: случаи пересекаются по смыслу, а не по датам.
@@ -88,17 +89,22 @@ def picture(px, asof=None):
         raise SystemExit(f"нет закрытия S&P за {asof} (последнее — {c.index[-1].date()})")
     vix, w = px["^VIX"].reindex(c.index).ffill(), c.iloc[-WIN:]
     hi, lo, pos = spot(w)
+    width = hi / lo - 1
     chg = {t: round((float(s.iloc[-1]) / float(s.iloc[-2]) - 1) * 100, 2) for t in [*MOVES, *SECTORS]
            if len(s := px[t].dropna()) > 1 and s.index[-1] == c.index[-1]}      # нет свежей свечи — не показываем вчерашнее
     sect = sorted(((v, SECTORS[t]) for t, v in chg.items() if t in SECTORS))
     same = sum(v * chg["^GSPC"] > 0 for v, _ in sect)
-    ref = lambda x: {"level": round(x), "date": w.index[int(np.argmin((w - x).abs().values))].strftime("%d.%m"),
-                     "dist_pct": round((x / float(c.iloc[-1]) - 1) * 100, 1)}
+    past = c.iloc[-WIN - 1:-1]
+    hi, lo, now = float(past.max()), float(past.min()), float(c.iloc[-1])
+    ref = lambda x: {"level": round(x), "date": past.index[int(np.argmin((past - x).abs().values))].strftime("%d.%m"),
+                     "dist_pct": round((x / now - 1) * 100, 1)}
     nxt = next_open(date.fromisoformat(asof)) if asof else session_day(datetime.now(ET))
-    return {"asof": str(c.index[-1].date()), "next_session": session(nxt), "spx": round(float(c.iloc[-1]), 2), "kind": kind(w), "place": third(pos),
-            "position_pct": round(pos * 100), "top": ref(hi), "bottom": ref(lo), "vix": round(float(vix.iloc[-1]), 1),
+    return {"asof": str(c.index[-1].date()), "next_session": session(nxt), "spx": round(now, 2), "kind": kind(w),
+            "place": "выше диапазона" if now > hi else "ниже диапазона" if now < lo else third((now - lo) / (hi - lo)),
+            "position_pct": round((now - lo) / (hi - lo) * 100), "top": ref(hi), "bottom": ref(lo),
+            "record": {"level": round(float(c.max())), "date": c.idxmax().strftime("%d.%m.%Y"), "from_record_pct": round((now / float(c.max()) - 1) * 100, 1)}, "vix": round(float(vix.iloc[-1]), 1),
             "usual_day": usual(c, vix, 1), "usual_week": usual(c, vix, 5),
-            "history_20d": history(c, hi / lo - 1, third(pos)),
+            "history_20d": history(c, width, third(pos)),
             "last_session": {"moves_pct": {MOVES[t]: chg.get(t) for t in MOVES}, "worst": sect[:3], "best": sect[:-4:-1],
                              "sectors_same_side": f"{same} из {len(sect)}" if len(sect) >= 8 else None}}
 

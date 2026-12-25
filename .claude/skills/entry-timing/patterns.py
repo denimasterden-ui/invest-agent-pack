@@ -1,6 +1,8 @@
 """Паттерны внутри дня по утреннему списку: цена и объём из свечей TradingView, без LLM. Предупреждение «посмотри», не вход.
 
-  python patterns.py tick [--shadow]    # cron, каждые 5 минут сессии: новые события → Telegram: одна бумага — один вход в день, бумаг ≤ MAX_ENTRY
+  python patterns.py tick [--shadow]    # cron, каждые 5 минут сессии: состояние бумаг (ticker_state) и новые события → Telegram:
+                                        # утренний список — одна бумага, один вход в день, бумаг ≤ MAX_ENTRY; присмотр и позиции —
+                                        # пробой хая, слом, потеря и возврат средней цены, слабость группы («повторы выкл» — как список)
   python patterns.py settle [день]      # после закрытия: исход сегодняшних паттернов по списку и по всему табло (контроль)
   python patterns.py today              # чем кончился утренний список — для Итога дня
   python patterns.py report [--send]    # накопленный счёт; по пятницам уходит в Telegram
@@ -22,6 +24,9 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 
+import day_profile
+import news_queue
+import ticker_state as ts
 from focus import ETF, session
 from market_days import at_close, is_open
 
@@ -102,7 +107,7 @@ def ended(e, o, h, l, c, v, vw, adr, i):
 def scan(day_bars, pc, adr, vol):
     """Все события дня по порядку: {"kind": "вход"|"конец", "pattern", "i", "at", "price", …}."""
     o, h, l, c, v = (day_bars[k].values.astype(float) for k in ("Open", "High", "Low", "Close", "Volume"))
-    vw = np.cumsum((h + l + c) / 3 * v) / np.maximum(np.cumsum(v), 1)
+    vw = np.array(ts.averages(rows_of(day_bars)))
     ev, live = [], {}
     for i, t in enumerate(day_bars.index):
         for p, e in list(live.items()):
@@ -116,6 +121,11 @@ def scan(day_bars, pc, adr, vol):
             ev.append(e)
             live[p] = e
     return ev
+
+
+def rows_of(g):
+    """Свечи таблицы → [(время, open, high, low, close, volume)] для ticker_state."""
+    return list(g[["Open", "High", "Low", "Close", "Volume"]].itertuples(name=None))
 
 
 def done_bars(x, day, now=None):
@@ -169,12 +179,16 @@ def watched(day):
     snap = HERE / "premarket" / f"{day}.json"
     if not names and snap.exists():              # Сводка ушла без Claude — берём отбор скрипта
         names = {x["ticker"]: "до открытия двигалась сильнее своей нормы" for x in (json.loads(snap.read_text()).get("premarket") or {}).get("focus", [])}
-    rt = HERE / "rt_watch.json"
-    if rt.exists():
-        r = json.loads(rt.read_text())
+    if r := guarded():
         mine = {x["ticker"]: "твоё «смотрю»" for x in r.get("candidates", [])} | {x["ticker"]: "твоя позиция" for x in r.get("positions", [])}
         names = {**mine, **{t: w for t, w in names.items() if t not in mine}}
     return dict(list(names.items())[:MAX_WATCH])
+
+
+def guarded():
+    """Список охраны: позиции и присмотр."""
+    rt = HERE / "rt_watch.json"
+    return json.loads(rt.read_text()) if rt.exists() else {}
 
 
 def rows():
@@ -199,12 +213,49 @@ def muted(log):
     return SILENT | {p for p, x in s.items() if x and x["n"] >= ENOUGH and x["vs_spy"] <= 0}
 
 
+def guard_said(t, kind, plan, now):
+    """Охрана уже сказала о переходе через среднюю цену дня в эту сторону за последние полчаса."""
+    down = (kind == "loss") != (plan.get("kind") == "put")
+    kinds = {"top"} if down else {"bottom", "almost", "window"} if kind == "reclaim" else set()
+    return any(m.get("ticker") == t and m.get("kind") in kinds and timedelta(0) <= now - datetime.fromisoformat(m["ts"]) <= timedelta(minutes=30)
+               for m in news_queue.sent_rows())
+
+
+def repeats(days, norm, mine, st, now):
+    """Повторные сообщения по присмотру и позициям и одно — о группе: [(текст, без звука, бумага, вид)]."""
+    out, day, hm = [], now.date(), f"{now:%H:%M}"
+    fresh = lambda at: now - at <= timedelta(minutes=ts.OLD)
+    early = hm < at_close("15:30", day)
+    against = lambda t: {"breakout", "reclaim"} if mine[t].get("kind") == "put" else {"broken", "loss"}
+    can = lambda t, kind: early or hm < at_close("16:00", day) and mine[t]["role"] == "позиция" and kind in against(t)
+    for g in ts.group({t: b for t, b in days.items() if t not in ETF})[-1:]:
+        if fresh(g["at"]) and g["at"].isoformat() not in [x["at"] for x in st["groups"]] and any(t in mine and can(t, "loss") for t in g["names"]):
+            st["groups"].append({**g, "at": g["at"].isoformat()})
+            out.append((ts.group_event_text(g, mine, {t: b[-1][4] for t, b in days.items()}), False, None, "group"))
+    for t in (t for t in mine if t in days):
+        raw = ts.walk(days[t], norm[t])
+        skip = {("loss", e["at"]) for e in raw for g in st["groups"] if t in g["names"] and abs(e["at"] - datetime.fromisoformat(g["at"])) <= ts.PAUSE * ts.STEP}
+        for e in ts.told(raw, len(days[t]), datetime.fromisoformat(st["since"][t]), skip=skip):
+            at, key = days[t][e["said"]][0] + ts.STEP, f"{t}|{e['kind']}|{e['at']:%H:%M}"
+            if key in st["seen"]:
+                continue
+            st["seen"].append(key)
+            last = st["last"].get(t)      # свечу могли поправить задним числом — пауза считается и от того, что ушло на деле
+            if (not fresh(at) or not can(t, e["kind"]) or last and e["kind"] != "broken" and at - datetime.fromisoformat(last) < ts.PAUSE * ts.STEP
+                    or e["kind"] in ("loss", "reclaim") and guard_said(t, e["kind"], mine[t], now)):
+                continue
+            st["last"][t] = at.isoformat()
+            out.append((ts.event_text(t, e, at, days[t][e["said"]][4], mine[t]), False, t, e["kind"]))
+    return out
+
+
 def tick(now=None, load=None, send=None):
     now = now or datetime.now(ET)
     day, hm = now.date(), f"{now:%H:%M}"
     if not is_open(day) or not "09:35" <= hm <= at_close("16:01", day):
         return 0
-    names = watched(day)
+    guard, names = guarded(), watched(day)
+    mine = ts.plans(guard)
     if not names:
         STATE.parent.mkdir(parents=True, exist_ok=True)
         STATE.touch()                    # для health: сторож жив
@@ -212,34 +263,53 @@ def tick(now=None, load=None, send=None):
         return 0
     if load is None:
         import tv_bars
-        load = lambda ts: tv_bars.load(ts, "5", 1250)      # 14 прошлых сессий целиком + сегодня
+        load = lambda ts_: tv_bars.load(ts_, "5", 1250)      # 14 прошлых сессий целиком + сегодня
     if send is None:
-        import news_queue
         news_queue.load_env()
         send = news_queue.send
     st = json.loads(STATE.read_text()) if STATE.exists() else {}
     if st.get("day") != day.isoformat():
         st = {"day": day.isoformat(), "seen": [], "sent": []}
-    bars, off, out = load(list(names)), muted(rows()), []
+    st = {"since": {}, "last": {}, "groups": [], **st}
+    bars, off, out = load(list(dict.fromkeys([*mine, *names, "SPY"]))), muted(rows()), []
+    done = {t: g for t, x in bars.items() if len(g := done_bars(x, day, now))}
+    norm = {t: norms(bars[t], day) for t in done}
+    days, usual = {t: rows_of(g) for t, g in done.items()}, {t: n[2] if n else {} for t, n in norm.items()}
+    spy = days.pop("SPY", []) if "SPY" not in {*mine, *names} else days.get("SPY", [])
+    ts.FILE.parent.mkdir(parents=True, exist_ok=True)
+    ts.FILE.write_text(json.dumps({"day": day.isoformat(), "group": ts.mood({t: b for t, b in days.items() if t not in ETF}, spy), "tickers": {
+        t: ts.state(b, usual[t], norm[t] and norm[t][0], spy, (day_profile.recorded(t, day) or {}).get("move")) for t, b in days.items()}}, ensure_ascii=False))
+    for c in [*guard.get("positions", []), *guard.get("candidates", [])]:
+        st["since"].setdefault(c["ticker"], c["set"])
+    again = guard.get("repeats", True)
+    if again:
+        out += repeats(days, usual, mine, st, now)
     for t, why in names.items():
-        if t not in bars or not (nm := norms(bars[t], day)):
+        if t not in done or not norm[t]:
             continue
-        for e in scan(done_bars(bars[t], day, now), *nm):
+        for e in scan(done[t], *norm[t]):
             key = f"{t}|{e['pattern']}|{e['kind']}"
             if key in st["seen"]:
                 continue
             st["seen"].append(key)
             fresh = now - e["at"] <= timedelta(minutes=16)       # после простоя старое не шлём
             if e["kind"] == "вход" and fresh and hm < at_close("15:30", day) and e["pattern"] not in off and len(st["sent"]) < MAX_ENTRY \
-                    and not any(k.startswith(f"{t}|") for k in st["sent"]):
+                    and not (again and t in mine) and not any(k.startswith(f"{t}|") for k in st["sent"]):
                 st["sent"].append(f"{t}|{e['pattern']}")
                 out.append((entry_text(t, e, why, PAST[e["pattern"]]), False, t, "pattern"))
-            elif e["kind"] == "конец" and f"{t}|{e['pattern']}" in st["sent"] and hhmm(e["at"])[:5] < at_close("15:55", day):
+            elif e["kind"] == "конец" and f"{t}|{e['pattern']}" in st["sent"] and hhmm(e["at"])[:5] < at_close("15:55", day) \
+                    and not any(x[2] == t for x in out):          # о том же уже сказано повторным событием
                 out.append((end_text(t, e), True, t, "pattern_end"))
     STATE.parent.mkdir(parents=True, exist_ok=True)
     STATE.write_text(json.dumps(st, ensure_ascii=False))
     for text, silent, t, kind in out:
-        send(text, silent=silent, ticker=t, kind=kind)
+        send(text, silent=silent, kind=kind, **({"ticker": t} if t else {}))
+    for t in mine:                       # зона задана вручную — опорный ход дня ещё никто не записал
+        if t in days and not day_profile.recorded(t, day):
+            try:
+                day_profile.inputs(t, now)
+            except Exception as e:
+                print(f"{t}: хода дня нет ({type(e).__name__})")
     print(f"{hm} бумаг {len(names)}, свечи есть у {len(bars)}, сообщений {len(out)}")
     return 0
 
@@ -330,7 +400,6 @@ def main(argv):
         text = report(rows())
         print(text)
         if "--send" in argv and rows():
-            import news_queue
             news_queue.load_env()
             news_queue.send(text, silent=True)
         return 0

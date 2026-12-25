@@ -367,6 +367,29 @@ class TestTracksAndChanges(Base):
 
 
 
+class TestAiHeadline(Base):
+    """24.12: 10:07 нейтральный → 10:37 рост на неподтверждённой NBIS. Вывод темы ИИ — только по подтверждённым лампам."""
+    GREEN = {"SMH": series(410, [450]), "NVDA": series(135, [160]), "MU": series(680), "DRAM": series(34, [40]), "^SOX": series(8500, [9500])}
+
+    def ai(self, nbis):
+        """Прогон подряд с прошлым: (вывод, строки о теме ИИ)."""
+        with mock.patch.object(mr, "CONFIRM", 2):
+            _, out, rows = self.run_regime({**self.GREEN, "NBIS": series(84, [nbis])})
+        journal = (Path(self.tmp.name) / "journal.md").read_text().split("- 20")[-1]
+        return next(r["regime"] for r in rows if r["track"] == mr.AI), [x for x in journal.splitlines() if x.startswith(("  - ИИ-трек", "Предупреждение"))]
+
+    def test_headline_waits_for_confirmation_and_says_why_once(self):
+        up, down = 120, 60
+        self.assertEqual(self.ai(down)[0], "НЕЙТРАЛЬ")
+        self.assertEqual(self.ai(up), ("НЕЙТРАЛЬ", ["Предупреждение: ИИ-трек — NBIS 🟢, ещё не подтверждено, вывод прежний"]))
+        self.assertEqual(self.ai(up), ("RISK-ON", ["  - ИИ-трек НЕЙТРАЛЬ → RISK-ON: NBIS 🔴 → 🟢"]))
+        self.assertEqual(self.ai(up), ("RISK-ON", []))
+
+    def test_flicker_never_reaches_headline(self):
+        got = [self.ai(x)[0] for x in (60, 120, 60, 120, 60)]
+        self.assertEqual(set(got), {"НЕЙТРАЛЬ"})
+
+
 class TestEntryTrack(Base):
     """Трек «Вход: лопаты» (10.12.2026): макро-замок (финусловия 3/3 ИЛИ свежий гайд) + пробой бумаги."""
     EASY = {"DX-Y.NYB": series(104, [106] * 20 + [104]), "^TNX": series(4.8), "^VIX9D": series(19)}  # 3/3

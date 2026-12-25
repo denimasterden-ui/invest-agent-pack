@@ -24,3 +24,7 @@ invest-dashboard/agent-run/runs/
 .claude/skills/entry-timing/quotes.json
 .claude/skills/entry-timing/quotes/
 .claude/skills/entry-timing/day_watch.jsonl
+# состояние охраны и журнал отправленного (rt_watch.py, news_queue.py)
+.claude/skills/entry-timing/rt_watch.json
+.claude/skills/entry-timing/rt_state.json
+.claude/skills/entry-timing/sent.jsonl

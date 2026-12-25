@@ -65,6 +65,7 @@ class Live(unittest.TestCase):
         d = Path(tempfile.mkdtemp())
         self.d, files = d, {k: d / k for k in ("WATCH", "STATE", "LOG", "RESULT")}
         mock.patch.multiple(p, HERE=d, **files).start()
+        mock.patch.object(p.ts, "FILE", d / "ticker_state.json").start()
         self.addCleanup(mock.patch.stopall)
 
     def test_watch_from_svodka_text(self):
@@ -101,6 +102,65 @@ class Live(unittest.TestCase):
         with unittest.mock.patch.object(p, "at_close", lambda hm, d: {"15:30": "10:50"}.get(hm, hm)):
             p.tick(datetime(2026, 12, 23, 10, 50, tzinfo=p.ET), lambda ts: {"AAA": x}, lambda s, silent=False, **k: sent.append(s))
         self.assertEqual(sent, [])
+
+    def guard(self, **kw):
+        """Повторы: XYZ под присмотром или в позиции; пробой в 10:15, слом в 10:25, под средней с 10:35. → [(вид, текст)]"""
+        closes = [100.0] * 3 + [100.1] * 5 + [101.0, 101.2, 99.7, 99.6, 99.5] + [99.4] * 63
+        self.x = pd.concat([prior(), frame(DAY, closes, [1000] * 8 + [2000] + [1000] * 67)])
+        (self.d / "rt_watch.json").write_text(json.dumps(kw))
+        sent = []
+
+        def go(h, m):
+            sent.clear()
+            with mock.patch.object(p.day_profile, "inputs", side_effect=ValueError), mock.patch.object(p.day_profile, "MOVES", self.d / "moves"), \
+                    mock.patch.object(p.ts, "FILE", self.d / "ticker_state.json"), mock.patch.object(p.news_queue, "SENT", self.d / "sent.jsonl"):
+                p.tick(datetime(2026, 12, 23, h, m, 8, tzinfo=p.ET), lambda ts: {t: self.x for t in ts}, lambda s, silent=False, **k: sent.append((k.get("ticker"), k["kind"])))
+            return list(sent)
+        return go
+
+    SEE = {"ticker": "XYZ", "lo": 90, "hi": 91, "break": 85, "set": "2026-12-22T20:00+00:00"}
+    HOLD = {"ticker": "XYZ", "kind": "call", "stop": 90, "tps": [], "set": "2026-12-23T15:20+00:00"}
+
+    def test_repeats_once_with_pause_and_survive_restart(self):
+        go = self.guard(candidates=[self.SEE])
+        self.assertEqual([go(10, m) for m in (10, 15, 20, 25, 30, 35, 40, 45)], [[], [("XYZ", "breakout")], [], [("XYZ", "broken")], [], [], [("XYZ", "loss")], []])
+        st = json.loads(p.STATE.read_text())
+        p.STATE.write_text(json.dumps({**st, "seen": []}))                # перезапуск без памяти о сказанном: пауза и возраст держат
+        self.assertEqual((go(10, 45), go(11, 30)), ([], []))
+
+    def test_list_only_ticker_keeps_the_old_rule(self):
+        go = self.guard()
+        p.set_watch({"XYZ": "сделка"}, DAY.isoformat())
+        self.assertEqual([k for m in range(10, 50, 5) for _, k in go(10, m)], ["pattern", "pattern_end"])
+
+    def test_switch_off_returns_old_rule(self):
+        go = self.guard(candidates=[self.SEE], repeats=False)
+        self.assertEqual([k for m in range(10, 50, 5) for _, k in go(10, m)], ["pattern", "pattern_end"])
+
+    def test_old_candles_give_no_events(self):
+        go = self.guard(candidates=[self.SEE])
+        self.x = self.x[self.x.index < pd.Timestamp("2026-12-23 10:15", tz="America/New_York")]
+        self.assertEqual(go(10, 26), [])                                  # последняя свеча закрылась в 10:15
+
+    def test_last_half_hour_only_against_open_position(self):
+        border = {"15:30": "10:20", "16:00": "10:40"}
+        with mock.patch.object(p, "at_close", lambda hm, d: border.get(hm, hm)):
+            go = self.guard(candidates=[self.SEE])
+            self.assertEqual([k for m in (15, 25, 35) for _, k in go(10, m)], ["breakout"])
+            p.STATE.unlink()
+            go = self.guard(positions=[{**self.HOLD, "set": "2026-12-23T14:35+00:00"}])
+            self.assertEqual([k for m in (15, 25, 35, 40, 45) for _, k in go(10, m)], ["breakout", "broken"])       # после закрытия тишина
+
+    def test_guard_already_said_it(self):
+        go = self.guard(positions=[self.HOLD])
+        (self.d / "sent.jsonl").write_text(json.dumps({"ts": "2026-12-23T10:33:00-05:00", "ticker": "XYZ", "kind": "top", "text": "хай вероятен"}) + "\n")
+        self.assertEqual([k for m in (30, 35, 40, 45) for _, k in go(10, m)], [])
+
+    def test_group_replaces_single_losses(self):
+        go = self.guard(candidates=[{**self.SEE, "ticker": t} for t in "ABCD"])
+        got = [x for m in range(10, 50, 5) for x in go(10, m)]
+        self.assertEqual([x for x in got if x[1] in ("group", "loss")], [(None, "group")])
+        self.assertEqual(len([x for x in got if x[1] == "broken"]), 4)
 
     def test_settle_groups_and_is_idempotent(self):
         x, spy = pd.concat([prior(), frame(DAY, UP, DRY)]), pd.concat([prior(), frame(DAY, [500.0] * 76)])

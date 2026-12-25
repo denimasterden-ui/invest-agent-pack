@@ -107,6 +107,11 @@ def confirm_lights(prev, pending, cur, n=None):
     return out, wait, flips
 
 
+def verdict(colors):
+    """Цвета ламп трека → его режим."""
+    return "RISK-OFF" if colors.count("off") >= 3 else "RISK-ON" if colors.count("on") >= len(colors) - 2 else "НЕЙТРАЛЬ"
+
+
 def count_moves(rows, prev_raw, pending, track):
     """Счёт трека сменился — какие лампы его сдвинули: «ИИ-трек 8→9: SOX 🟢 (ещё не подтверждена)» (Ретро 21.12).
     prev_raw — цвета прошлого прогона без гистерезиса; нет их или счёт прежний — None."""
@@ -426,17 +431,15 @@ def main():
                                             {r["name"]: r["status"] for r in rows})
     hyp = hyp_line(lights)   # счётчики — из подтверждённых цветов, как строки смен (Ретро 17.12)
 
-    def regime(track):
-        rs = [r for r in rows if r["track"] == track]
-        on, off = sum(r["status"] == "on" for r in rs), sum(r["status"] == "off" for r in rs)
-        return "RISK-OFF" if off >= 3 else "RISK-ON" if on >= len(rs) - 2 else "НЕЙТРАЛЬ"
+    # Вывод и счёт темы ИИ — по подтверждённым цветам: 24.12 одна неподтверждённая NBIS развернула заголовок за полчаса.
+    color = lambda r: lights[r["name"]] if r["track"] == AI else r["status"]
 
-    regimes = {FIN: regime(FIN), AI: regime(AI)}
+    regimes = {t: verdict([color(r) for r in rows if r["track"] == t]) for t in (FIN, AI)}
     icon = {"off": "🔴", "wait": "🟡", "on": "🟢"}
     now_et = datetime.now(ET)
     for track in (FIN, AI):
         rs = [r for r in rows if r["track"] == track]
-        print(f"{track}: {regimes[track]} — включилось {sum(r['status'] == 'on' for r in rs)}/{len(rs)}")
+        print(f"{track}: {regimes[track]} — включилось {sum(color(r) == 'on' for r in rs)}/{len(rs)}")
         for r in rs:
             gap = "" if r["status"] == "on" else f" | до 🟢 {r['to_green_pct']:+.1f}%"
             print(f"  {icon[r['status']]} {r['name']}: {r['shown']}{gap}")
@@ -465,7 +468,8 @@ def main():
                 warned.add(key)
     for track, reg in regimes.items():
         if prev.get("regimes", {}).get(track) not in (None, reg):
-            changed.append(f"{track} {prev['regimes'][track]} → {reg}")
+            why = [f"{r['name']} {icon[old]} → {icon[st]}" for r in rows for name, old, st in flips if r["track"] == track == AI and r["name"] == name]
+            changed.append(f"{track} {prev['regimes'][track]} → {reg}" + (f": {', '.join(why)}" if why else ""))
     if prev.get("entry") not in (None, entry):
         changed.append(f"{ENTRY} {prev['entry']} → {entry}")
     changed += [f"{name} {icon.get(old, old)} → {icon[st]}" for name, old, st in flips]
@@ -475,11 +479,12 @@ def main():
     STATE.write_text(json.dumps({"regimes": regimes, "entry": entry, "lights": lights, "pending": pending, "warned": sorted(warned),
                                  "raw": {r["name"]: r["status"] for r in rows},
                                  "ts": now_et.isoformat()}, ensure_ascii=False))
-    counts = " | ".join(f"{t} {regimes[t]} {sum(r['status'] == 'on' for r in rows if r['track'] == t)}/"
+    counts = " | ".join(f"{t} {regimes[t]} {sum(color(r) == 'on' for r in rows if r['track'] == t)}/"
                         f"{sum(r['track'] == t for r in rows)}" for t in (FIN, AI)) + f"\n{HYP}: {hyp}\n{rev_line}\n{entry_line}"
-    moves = [m for t in (FIN, AI) if (m := count_moves(rows, prev.get("raw"), pending, t))]
-    if moves:
-        counts += "\nСчёт: " + " · ".join(moves)
+    if m := count_moves(rows, prev.get("raw"), pending, FIN):
+        counts += "\nСчёт: " + m
+    if early := [f"{r['name']} {icon[r['status']]}" for r in rows if r["track"] == AI and r["name"] in pending]:
+        counts += f"\nПредупреждение: {AI} — {', '.join(early)}, ещё не подтверждено, вывод прежний"
     with JOURNAL.open("a") as f:
         f.write(f"- {now_et:%Y-%m-%d %H:%M} ET | {counts}" + "".join(f"\n  - {c}" for c in changed) + "\n")
     with HISTORY.open("a") as f:

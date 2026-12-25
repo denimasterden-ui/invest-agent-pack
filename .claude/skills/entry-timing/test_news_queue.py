@@ -87,6 +87,11 @@ class Queue(unittest.TestCase):
         self.assertLessEqual(nq.stale_minutes("📊 Пульс 16:07 ET · 05:07 UTC+8", now), 20)
         self.assertEqual(nq.stale_minutes("🔁 Ретро дня 22.12", now), 0)
 
+    def test_long_itog_is_refused(self):
+        self.assertEqual(self.publish("🌙 Итог\n" + "а" * 3893, "--tag", "itog"), 0)
+        self.assertEqual(self.publish("🌙 Итог\n" + "а" * 3894, "--tag", "itog"), 10)
+        self.assertEqual(self.publish("🔁 Ретро\n" + "а" * 3893, "--tag", "retro"), 0)
+
     def test_publish_dry_needs_text(self):
         import io
         sys.stdin = io.StringIO("")

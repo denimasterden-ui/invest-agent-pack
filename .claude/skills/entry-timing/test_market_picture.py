@@ -36,6 +36,16 @@ class Picture(unittest.TestCase):
         self.assertEqual(h["above_top_pct"] + h["inside_pct"] + h["below_bottom_pct"] in (99, 100, 101), True)
         self.assertLess(abs(h["rose_pct"] - h["rose_any_day_pct"]), 20)      # случайное блуждание: преимущества нет
 
+    def test_range_excludes_last_session_and_record_is_separate(self):
+        px = pd.DataFrame({"^GSPC": ser([7000] * 40 + [7819] + SAW + [7378, 7431], "2026-12-24")}).reindex(columns=["^GSPC", *mp.MOVES, *mp.SECTORS][1:])
+        px["^VIX"] = 17.0
+        d = mp.picture(px, "2026-12-24")
+        self.assertEqual((d["top"]["level"], d["bottom"]["level"], d["place"]), (7406, 6893, "выше диапазона"))
+        self.assertGreater(d["position_pct"], 100)
+        self.assertEqual((d["record"]["level"], d["record"]["from_record_pct"]), (7819, -5.0))
+        d = mp.picture(px, "2026-12-22")                                  # внутри диапазона
+        self.assertEqual((d["top"]["level"], d["place"]), (7417, "у верха"))
+
     def test_missing_day_is_error(self):
         px = pd.DataFrame({"^GSPC": ser(SAW, "2026-12-21"), "^VIX": 17.0})
         with self.assertRaises(SystemExit):

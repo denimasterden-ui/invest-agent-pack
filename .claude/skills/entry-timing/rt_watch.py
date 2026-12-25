@@ -18,6 +18,8 @@
   закрыл XYZ 3 @2.70                      закрыть часть, остаток — на охране
   снять XYZ                                 снять присмотр
   охрана                                    что сейчас на охране
+  что по бумагам · что по XYZ               состояние бумаг и сообщения дня (ticker_state), ничего не меняет
+  повторы выкл · повторы вкл                пробой, слом, средняя цена и группа по присмотру и позициям (шлёт patterns.py)
   python rt_watch.py list                   то же из командной строки (Пульс через invest-ctl guard)
   python rt_watch.py report [дней] [--send] проверка метода дня по журналу day_watch.jsonl (раз в неделю в TG)
 
@@ -42,7 +44,9 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import ticker_state as ts
 from market_days import at_close, is_open, session_day
+from ticker_state import WIDE
 
 HERE = Path(__file__).resolve().parent
 ET = ZoneInfo("America/New_York")
@@ -60,7 +64,6 @@ MVP_CARDS = Path(os.environ["MVP_CARDS"]) if os.environ.get("MVP_CARDS") else No
 MVP_FRESH = 5400                        # карточка MVP старше 1.5 ч — не показываем
 WINDOW = 900                            # окно режима: 15 мин после выхода live-режима из RISK-OFF                 # дребезг ламп: за порог на 0.1% (10y — 0.02 п.п.) и 3 минуты
 NEAR = 0.003                            # «у стопа» — ближе 0.3%
-WIDE = 2         # размах дня в ходах, с которого он больше обычного: к полудню 1× бывает в 65% дней, 2× — в 11%
 BOUNCE = 0.005                          # сигнал входа — отскок от лоя в зоне на 0.5%
 FRESH = 120                             # цена старше 2 мин — не судим
 NUM = r"\d+(?:\.\d+)?"
@@ -76,6 +79,8 @@ CMD_SEE_DAY = re.compile(rf"^смотрю\s+(?P<t>{TICK})\s*$", re.I)
 CMD_STOP = re.compile(rf"^стоп\s+(?P<t>{TICK})\s+(?P<px>{NUM})\s*$", re.I)
 CMD_CLOSE = re.compile(rf"^закрыл\s+(?P<t>{TICK})(?:\s+[xх×]?(?P<q>\d+))?(?:\s+@(?P<px>{NUM}))?\s*$", re.I)
 CMD_DROP = re.compile(rf"^снять\s+(?P<t>{TICK})\s*$", re.I)
+CMD_STATE = re.compile(rf"^что по (?:бумагам|(?P<t>{TICK}))\s*\??$", re.I)
+CMD_REPEATS = re.compile(r"^повторы (вкл|выкл)$", re.I)
 
 
 def jlog(ev, now=None, path=None):
@@ -115,6 +120,12 @@ def handle(text, now=None, quotes=None, watch_path=None):
     held = lambda t: next((p for p in w["positions"] if p["ticker"] == t), None)
     if text.lower() == "охрана":
         return summary(w, quotes), None
+    if m := CMD_STATE.match(text):
+        return state_text(w, quotes, now, m["t"] and m["t"].upper()), None
+    if m := CMD_REPEATS.match(text):
+        w["repeats"] = m[1].lower() == "вкл"
+        save(watch_path, w)
+        return ("🔔 Повторные сообщения включены" if w["repeats"] else "🔕 Повторные сообщения выключены: стопы, цели и зоны приходят как раньше"), None
     if (m := CMD_SEE.match(text) or CMD_SEE_DAY.match(text)) and m["t"].upper() not in {c["ticker"] for c in w["candidates"]} \
             and len(w["candidates"]) >= MAX_WATCH:
         return f"✗ присмотр ограничен {MAX_WATCH} бумагами — сними лишнюю: снять ТИКЕР", None
@@ -410,6 +421,21 @@ def summary(w, quotes):
     return "\n".join(lines) or "На охране ничего"
 
 
+def state_text(w, quotes, now, only=None):
+    """Ответ чату: группа, бумаги, что сегодня уже ушло в Telegram."""
+    import news_queue
+    r = ts.read(w, quotes, now)
+    names = [x for x in r["tickers"] if only in (None, x["ticker"])]
+    if not names:
+        return f"✗ {only}: под присмотром нет — смотрю {only}" if only else "Под присмотром ничего, утренний список ещё не посчитан"
+    day = r["day"]
+    sent = [(datetime.fromisoformat(m["ts"]).astimezone(ET), m) for m in news_queue.sent_rows()]
+    sent = [f"  {t:%H:%M} " + m["text"].strip().split("\n")[0] for t, m in sent if m.get("kind") and t.date().isoformat() == day
+            and (only in (None, m.get("ticker")) or m["kind"] == "group" and only in m["text"])]
+    return "\n".join([*([ts.group_text(r["group"])] if r["group"] and not only and not all(x["old"] for x in names) else []), *map(ts.card, names),
+                      *(["Ушло в Telegram (ET):", *sent[-12:]] if sent else []), *([] if w.get("repeats", True) else ["🔕 Повторные сообщения выключены"])])
+
+
 def option_pnl(p, s, now):
     """P/L позиции при цене бумаги s: акции — точно, опцион — BS с IV из цены входа (≈)."""
     if p["kind"] == "stock":
@@ -470,24 +496,19 @@ def regime_line(st=None):
         return "режим пульта неизвестен"
 
 
-def vwap(st, t, q, et):
-    """VWAP сессии по приросту дневного объёма TV (раз в 10 с) → (vwap или None, с какого времени считаем)."""
-    if not ("09:30" <= et.strftime("%H:%M") < at_close("16:00", et.date())) or q.get("volume") is None:
-        v = st["vwap"].get(t)
-        return (v["pv"] / v["v"], v["from"]) if v and v["v"] else (None, None)
-    v = st["vwap"].setdefault(t, {"pv": 0.0, "v": 0.0, "last": None, "from": et.strftime("%H:%M")})
-    if v["last"] is not None and q["volume"] > v["last"]:
-        dv = q["volume"] - v["last"]
-        v["pv"] += q["price"] * dv
-        v["v"] += dv
-    v["last"] = q["volume"]
-    return (v["pv"] / v["v"], v["from"]) if v["v"] else (None, v["from"])
+def vwap(st, t, et):
+    """Средняя цена дня из общего состояния (ticker_state); данные старые или их нет — None: стоп и цели без неё работают."""
+    try:
+        rec = st["_s"]["tickers"][t]
+        return None if ts.old(rec, et) else float(rec["vwap"])
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def bottom(c, s, st, et, fire):
     """Сигнал дна для карточки метода дня (все условия сразу; режим RISK-OFF — «почти»)."""
     t = c["ticker"]
-    vw, since = vwap(st, t, st["_q"][t], et)
+    vw = vwap(st, t, et)
     if vw is None:
         return
     if s < vw:
@@ -503,7 +524,7 @@ def bottom(c, s, st, et, fire):
             and s > max(c.get("cancel") or 0, c["break"]) and s < c["tps"][0]):
         return
     reg = st.get("live", {}).get("regime")
-    vws = f"VWAP {vw:.2f}" + (f" (с {since})" if since > "09:45" else "")
+    vws = f"VWAP {vw:.2f}"
     plan = f"тейк {c['tps'][0]:g} / {c['tps'][1]:g} · стоп {c['break']:g}"
     if reg and reg != "RISK-OFF":
         fire(f"{t}:bottom", f"▶ {t}: дно — вход · {s:g} вернулась над {vws}, лой дня {st['low'][t]:g} в зоне "
@@ -529,7 +550,7 @@ def top(p, s, sign, head, pl, st, et, fire):
         fire(f"{t}:dayhigh", f"🎯 {head}: у ожидаемого {word[:-1]}я дня {r['pc'] + sign * r['move']:.2f} · {s:g}{pl()}\n"
                              + f"Размах дня {used:.1f}× ожидаемого хода" + (", больше обычного" if used >= WIDE else "")
                              + " — фиксировать часть? Решение за тобой.")
-    vw, since = vwap(st, t, st["_q"][t], et)
+    vw = vwap(st, t, et)
     if vw is None:
         return
     if sign * (s - vw) > 0:
@@ -552,10 +573,10 @@ def evaluate(w, quotes, st, now):
     et = now.astimezone(ET)
     day = et.date().isoformat()
     if st.get("day") != day:
-        st.update(day=day, fired=[], low={}, vwap={}, below={}, rng={}, above={})
-    for k in ("vwap", "below", "rng", "above", "stops"):
+        st.update(day=day, fired=[], low={}, below={}, rng={}, above={})
+    for k in ("below", "rng", "above", "stops"):
         st.setdefault(k, {})
-    st["_q"] = quotes
+    st["_q"], st["_s"] = quotes, ts.load()
     out = []
 
     was = st.get("live", {}).get("regime")
@@ -633,6 +654,7 @@ def evaluate(w, quotes, st, now):
         if p.get("no_carry") and at_close("15:30", et.date()) <= et.strftime("%H:%M") < at_close("16:00", et.date()):
             fire(f"{t}:carry", f"⏰ {head}: {at_close("15:30", et.date())} — решение по переносу (ты не переносишь) · {s:g}{pl()}")
     st.pop("_q", None)
+    st.pop("_s", None)
     return out
 
 

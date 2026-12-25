@@ -20,6 +20,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import ticker_state as ts
 import tv_bars
 from market_days import at_close, is_open
 from tv_quotes import QUOTES
@@ -36,8 +37,7 @@ def profile(bars, prev_close, implied_move, iv=None, hv20=None, now=None):
         return {"error": "нет баров сегодняшней сессии"}
     first = [b for b in bars if b[0].strftime("%H:%M") < "10:00"]
     or_hi, or_lo = max(b[2] for b in first), min(b[3] for b in first)
-    vol = sum(b[5] for b in bars) or 1
-    vwap = sum((b[2] + b[3] + b[4]) / 3 * b[5] for b in bars) / vol
+    vwap = ts.averages([b for b in bars if not now or b[0] + ts.STEP <= now] or bars)[-1]      # по закрытым свечам, как у всех
     last, hi, lo = bars[-1][4], max(b[2] for b in bars), min(b[3] for b in bars)
     broke_up, broke_dn = hi > or_hi, lo < or_lo
     if len(first) == len(bars):
@@ -149,7 +149,7 @@ def inputs(ticker, now):
     hv20 = hv_ex_gap([float(x) for x in daily.Close.iloc[-21:]])
     m = m5 if src == "TV" else t.history(period="1d", interval="5m")
     m.index = m.index.tz_convert(ET)
-    m = m[(m.index.date == day) & (m.index.strftime("%H:%M") >= "09:30") & (m.index.strftime("%H:%M") < "16:00")]
+    m = m[(m.index.date == day) & (m.index.strftime("%H:%M") >= "09:30") & (m.index.strftime("%H:%M") < at_close("16:00", day))]
     bars = [(i.to_pydatetime(), float(r.Open), float(r.High), float(r.Low), float(r.Close), float(r.Volume))
             for i, r in m.iterrows()]
     iv, hm = None, now.strftime("%H:%M")

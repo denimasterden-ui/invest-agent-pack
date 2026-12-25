@@ -97,6 +97,17 @@ class OneDoor(unittest.TestCase):
         self.assertEqual(len(first), len(strip()))
         self.assertTrue(all(x[0] in "🛡✅👀П✓" for x in chat), chat)
 
+    def test_state_question_is_same_both_ways_and_changes_nothing(self):
+        import rt_watch as rw
+        self.cmd("взял XYZ x10 @100 стоп 97 тейк 104")
+        before = (rw.WATCH.read_bytes(), fb.TRADES.read_bytes())
+        for q in ("что по бумагам", "что по XYZ"):
+            code, out = self.cmd(q)
+            self.assertEqual(code, 0)
+            self.assertIn("XYZ", out)
+            self.assertEqual(self.telegram(q)[0], out)
+        self.assertEqual((rw.WATCH.read_bytes(), fb.TRADES.read_bytes()), before)
+
     def test_not_a_command_or_two_lines(self):
         code, out = self.cmd("думаю взять xyz")
         self.assertEqual((code, "смотрю XYZ" in out, "стоп XYZ" in out), (2, True, True))

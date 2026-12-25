@@ -234,10 +234,15 @@ def card(bars, names, asof=None, earn=None, liq=None):
         out[0]["liquidity"] = x
 
     ts, rel, share, n = theme(fill, names["theme"])
+    over = lambda t, k: (fill[t].iloc[-1] / fill[t].iloc[-1 - k] - 1) * 100
+    terms = {n: {"SMH": round(over("SMH", k), 1), "S&P 500": round(over("^GSPC", k), 1)} for n, k in (("день", 1), ("неделя", WEEK), ("10 дней", 10))}
+    wk = terms["неделя"]["SMH"] - terms["неделя"]["S&P 500"]
     r, c20 = rel.iloc[-1], fill["SMH"].rolling(20).mean().iloc[-1]
     sh, was = share.iloc[-1], share.iloc[-1 - WEEK]
-    out.append({"layer": "Тема ИИ", "state": ts.iloc[-1],
-                "means": {"идут": "чипы обгоняют рынок, и растёт большинство бумаг темы", "уходят": "чипы отстают, и большинство бумаг темы ниже средней"}.get(
+    out.append({"layer": "Тема ИИ", "state": ts.iloc[-1], "terms": terms,
+                "week": f"за неделю чипы {'обогнали рынок' if wk > 1 else 'отстали от рынка' if wk < -1 else 'идут вровень с рынком'}: "
+                        f"SMH {terms['неделя']['SMH']:+.1f}%, S&P {terms['неделя']['S&P 500']:+.1f}%",
+                "means": "за 10 дней: " + {"идут": "чипы обгоняют рынок, и растёт большинство бумаг темы", "уходят": "чипы отстают, и большинство бумаг темы ниже средней"}.get(
                     ts.iloc[-1], "бумаг темы растёт много, но чипы рынок заметно не обгоняют: отскок вместе со всеми, а не приток в тему" if sh >= .6
                     else "растёт меньше половины темы, хотя чипы держатся: тянут единицы" if sh <= .4 else "тема разделилась примерно пополам"),
                 "why": [f"чипы к S&P за 10 дней: {r.chg * 100:+.1f} п. — {'сильнее' if r.side > 0 else 'слабее' if r.side < 0 else 'в пределах шума'}",
@@ -248,16 +253,16 @@ def card(bars, names, asof=None, earn=None, liq=None):
 
     ix = index(fill)
     r, big, nb = ix.iloc[-1], *above(px, BROAD, 50)
-    now, mid = px["^GSPC"].iloc[-1], (r.top + r.bottom) / 2
-    lv = [(f"закрытие выше {f(r.top)} — выход вверх" if now < r.top else f"возврат ниже {f(r.prev_top)} — ложный выход"),
-          f"ниже середины {f(mid)} — шаг назад", (f"ниже {f(r.bottom)} — выход вниз" if now > r.bottom else f"возврат выше {f(r.prev_bottom)} — ложный выход вниз")]
+    now, mid = px["^GSPC"].iloc[-1], (r.prev_top + r.prev_bottom) / 2          # границы без последней сессии — те же, что в market_picture
+    lv = [(f"закрытие выше {f(r.prev_top)} — выход вверх" if now <= r.prev_top else f"возврат ниже {f(r.prev_top)} — ложный выход"),
+          f"ниже середины {f(mid)} — шаг назад", (f"ниже {f(r.prev_bottom)} — выход вниз" if now >= r.prev_bottom else f"возврат выше {f(r.prev_bottom)} — ложный выход вниз")]
     out.append({"layer": "Индекс", "state": f"{third(r.pos)}, {r.state}",
                 "means": {"вышел вверх": "диапазон пройден вверх, проверка — удержится ли закрытие над ним", "вышел вниз": "диапазон пройден вниз",
                           "держит": "граница не пройдена, но и продаж от неё нет" if r.pos >= 2 / 3 or r.pos <= 1 / 3 else "стоит в середине, границы далеко",
                           "отбит от верха": "у верха нашлись продавцы", "упал к низу": "за неделю прошёл диапазон сверху вниз",
                           "отскочил от низа": "у низа нашлись покупатели, до верха ещё не дошёл",
                           "поднялся к верху": "за неделю прошёл диапазон снизу вверх"}.get(r.state, "ходит внутри диапазона широкими движениями"),
-                "why": [f"S&P {f(now)}: {r.pos:.0%} диапазона {f(r.bottom)}–{f(r.top)}", f"обычный дневной ход около {f(r.day)} пунктов",
+                "why": [f"S&P {f(now)}: {'выше' if now > r.prev_top else 'ниже' if now < r.prev_bottom else f'{(now - r.prev_bottom) / (r.prev_top - r.prev_bottom):.0%}'} диапазона {f(r.prev_bottom)}–{f(r.prev_top)}", f"обычный дневной ход около {f(r.day)} пунктов",
                         f"крупных бумаг выше 50-дневной {big.iloc[-1]:.0%}, неделю назад {big.iloc[-1 - WEEK]:.0%}"
                         + (" — массовая распродажа, после таких дней отскок был сильнее обычного" if big.iloc[-1] < .2 else "")],
                 "changes": lv})

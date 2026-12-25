@@ -12,6 +12,16 @@ import rt_watch as rw  # noqa: E402
 rw.JOURNAL = Path(tempfile.mkdtemp()) / "day_watch.jsonl"   # тесты не пишут в боевой журнал
 
 NOW = datetime(2026, 1, 5, 15, 0, tzinfo=timezone.utc)      # 10:00 ET
+rw.ts.FILE = rw.JOURNAL.with_name("ticker_state.json")     # состояние бумаг — тоже своё
+
+
+def average(st, t, px, vol, now):
+    """Средняя цена дня из прироста объёма → файл состояния, как его пишет patterns.py."""
+    v = st.setdefault("test", {"pv": 0.0, "v": 0.0, "last": vol})
+    v["pv"], v["v"], v["last"] = v["pv"] + px * (vol - v["last"]), v["v"] + vol - v["last"], vol
+    rw.ts.FILE.write_text(json.dumps({"tickers": {t: {"at": now.isoformat(), "vwap": v["pv"] / v["v"]}} if v["v"] else {}}))
+
+
 Q = lambda **px: {t: {"price": p, "t": NOW.timestamp() - 5} for t, p in px.items()}
 
 
@@ -294,6 +304,7 @@ class Bottom(unittest.TestCase):
         now = datetime(2026, 1, 5, h + 5, m, tzinfo=timezone.utc)
         if regime:
             st.setdefault("live", {})["regime"] = regime
+        average(st, "XYZ", px, vol, now)
         return [k for k, _ in rw.evaluate({"candidates": [self.C]}, {"XYZ": {"price": px, "t": now.timestamp(), "volume": vol}},
                                           st, now)]
 
@@ -307,8 +318,17 @@ class Bottom(unittest.TestCase):
     def test_bottom_after_zone_below_vwap_reclaim_after_10(self):
         st, got = self.run_day("НЕЙТРАЛЬ")
         self.assertEqual(got, ["XYZ:zone", "XYZ:bottom"])         # 09:58 — под VWAP; 10:05 — над VWAP ≈97.4
-        self.assertAlmostEqual(rw.vwap(st, "XYZ", {"price": 99.6, "volume": 9500},
-                                       datetime(2026, 1, 5, 15, 21, tzinfo=timezone.utc).astimezone(rw.ET))[0], 97.6, 1)
+
+    def test_without_fresh_state_no_average_but_stop_and_target_work(self):
+        """Свечи не пришли, файла нет или он битый: средней цены нет, стоп и цель приходят."""
+        p = {"ticker": "XYZ", "kind": "stock", "qty": 10, "price": 100, "spot": 100, "stop": 97, "tps": [104], "set": "2026-01-05T14:35+00:00"}
+        old = json.dumps({"tickers": {"XYZ": {"at": "2026-01-05T09:49-05:00", "vwap": 101.0}}})
+        for body in (None, "{", "[]", "null", '{"tickers": {"XYZ": {}}}', '{"tickers": {"XYZ": {"at": "x", "vwap": null}}}', old):
+            rw.ts.FILE.unlink(missing_ok=True) if body is None else rw.ts.FILE.write_text(body)
+            st, got = {"live": {"regime": "RISK-OFF"}}, []
+            for px in (104.5, 100.5, 96.9):
+                got += [k for k, _ in rw.evaluate({"positions": [p]}, Q(XYZ=px), st, NOW)]
+            self.assertEqual(got, ["XYZ:tp1", "XYZ:stop"], body)
 
     def test_risk_off_gives_almost_then_bottom_on_flip(self):
         st, got = self.run_day("RISK-OFF")
@@ -347,6 +367,7 @@ class Top(unittest.TestCase):
         h, m = map(int, hhmm.split(":"))
         now = datetime(2026, 1, 5, h + 5, m, tzinfo=timezone.utc)
         st.setdefault("live", {})["regime"] = regime
+        average(st, "XYZ", px, vol, now)
         return [k for k, _ in rw.evaluate({"positions": [p]}, {"XYZ": {"price": px, "t": now.timestamp(), "volume": vol}},
                                           st, now)]
 

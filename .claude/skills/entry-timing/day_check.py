@@ -24,8 +24,7 @@ first = lambda x: x["text"].strip().split("\n")[0]
 
 
 def sent(day):
-    rows = map(json.loads, news_queue.SENT.read_text().splitlines()) if news_queue.SENT.exists() else ()
-    return [x for x in rows if at(x).date() == day]
+    return [x for x in news_queue.sent_rows() if at(x).date() == day]
 
 
 def signals(trade, messages):
