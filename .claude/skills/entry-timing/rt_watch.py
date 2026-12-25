@@ -12,7 +12,7 @@
   взял XYZ 105C 16.01 x2 @3.20 стоп 97 тейк 104,108 перенос нет
   взял XYZ x100 @100.5 стоп 97 тейк 104  позиция: «⚠ у стопа», «🛑 стоп», «🎯 тейк N», «⏰ 15:30 перенос»;
                                      по ожидаемому ходу дня: «🎯 у ожидаемого хая», «⚠ хай вероятен» (в плюсе, была
-                                     над VWAP и ушла под него, плюс ход дня выбран или Финусловия live RISK-OFF)
+                                     над VWAP и ушла под него, плюс размах дня больше обычного или Финусловия live RISK-OFF)
   стоп XYZ 98                               сдвинуть стоп; вход, количество и журнал не меняются
   закрыл XYZ @2.70                        снять позицию (цена выхода — в журнал сделок)
   закрыл XYZ 3 @2.70                      закрыть часть, остаток — на охране
@@ -60,6 +60,7 @@ MVP_CARDS = Path(os.environ["MVP_CARDS"]) if os.environ.get("MVP_CARDS") else No
 MVP_FRESH = 5400                        # карточка MVP старше 1.5 ч — не показываем
 WINDOW = 900                            # окно режима: 15 мин после выхода live-режима из RISK-OFF                 # дребезг ламп: за порог на 0.1% (10y — 0.02 п.п.) и 3 минуты
 NEAR = 0.003                            # «у стопа» — ближе 0.3%
+WIDE = 2         # размах дня в ходах, с которого он больше обычного: к полудню 1× бывает в 65% дней, 2× — в 11%
 BOUNCE = 0.005                          # сигнал входа — отскок от лоя в зоне на 0.5%
 FRESH = 120                             # цена старше 2 мин — не судим
 NUM = r"\d+(?:\.\d+)?"
@@ -233,7 +234,7 @@ def thesis_levels(t):
 
 def day_card(t, now, spot, inputs=None):
     """Карточка сделки → (кандидат или None, ответ боту). Метод (на проверке):
-    зона входа — из уровней сторожа (trigger ниже цены — «вход у X»), низ — уровень отмены или ожидаемый лой дня;
+    зона входа — от уровня покупки сторожа (trigger ниже цены — «вход у X») вниз до отмены, а нет её в пределах хода — на полхода;
     нет такого уровня — от ожидаемого лоя (закрытие − ход) до полхода вниз. Ожидаемый ход — по ATM-стрэддлу.
     Тейк 1 — середина между верхом зоны и ожидаемым хаем, тейк 2 — ожидаемый хай. Стоп — под низом зоны на ¼ хода."""
     et = now.astimezone(ET)
@@ -245,7 +246,8 @@ def day_card(t, now, spot, inputs=None):
     cancel, buy, cont = thesis_levels(t)
     d_lo, d_hi = pc - move, pc + move
     if buy:
-        hi, lo, zsrc = buy[0], max(cancel[0] if cancel else d_lo, d_lo), f"сторож {buy[1]}"
+        hi, zsrc = buy[0], f"сторож {buy[1]}"
+        lo = cancel[0] if cancel and cancel[0] >= hi - move else hi - move / 2
         if hi < d_lo:
             zsrc += ", ниже ожидаемого лоя — сегодня маловероятно"
     else:
@@ -513,7 +515,7 @@ def bottom(c, s, st, et, fire):
 
 def top(p, s, sign, head, pl, st, et, fire):
     """Сигналы хая (для пута — лоя) по позиции: у ожидаемого экстремума дня; «хай вероятен» — в плюсе, была над
-    VWAP и ушла под него, плюс ход дня выбран (used ≥ 1) или Финусловия live против позиции."""
+    VWAP и ушла под него, плюс размах дня больше обычного (used ≥ WIDE) или Финусловия live против позиции."""
     t = p["ticker"]
     if not ("09:30" <= et.strftime("%H:%M") < at_close("16:00", et.date())):
         return
@@ -525,7 +527,7 @@ def top(p, s, sign, head, pl, st, et, fire):
     profit = sign * (s - p["spot"]) > 0
     if r and profit and not passed(r, sign, lo, hi) and sign * (s - (r["pc"] + sign * r["move"])) >= -NEAR * s:
         fire(f"{t}:dayhigh", f"🎯 {head}: у ожидаемого {word[:-1]}я дня {r['pc'] + sign * r['move']:.2f} · {s:g}{pl()}\n"
-                             + ("Ход дня выбран" if used >= 1 else f"Из хода дня пройдено {used:.0%}")
+                             + f"Размах дня {used:.1f}× ожидаемого хода" + (", больше обычного" if used >= WIDE else "")
                              + " — фиксировать часть? Решение за тобой.")
     vw, since = vwap(st, t, st["_q"][t], et)
     if vw is None:
@@ -535,8 +537,8 @@ def top(p, s, sign, head, pl, st, et, fire):
     if not (profit and st["above"].get(t) and sign * (s - vw) < 0):
         return
     why = []
-    if used is not None and used >= 1:
-        why.append(f"ход дня выбран ({used:.1f}×)")
+    if used is not None and used >= WIDE:
+        why.append(f"размах дня больше обычного ({used:.1f}× хода)")
     reg = st.get("live", {}).get("regime")
     if reg == ("RISK-OFF" if sign > 0 else "RISK-ON"):
         why.append(f"Финусловия live {reg}")

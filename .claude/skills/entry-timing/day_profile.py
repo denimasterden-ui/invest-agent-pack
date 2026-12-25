@@ -8,7 +8,7 @@
   or30         — диапазон первых 30 минут; vwap; type — тип дня по OR30 и VWAP:
                  тренд вверх / тренд вниз (вышли из OR30 и держимся по ту же сторону VWAP), разворот (вышли и вернулись
                  за VWAP), боковик (внутри OR30);
-  used         — какую долю implied_move день уже прошёл (хай−лой / ход): ≥1 — запас дня выбран;
+  used         — размах дня (хай−лой) в ходах; ход — в одну сторону, поэтому 1–2 обычны, ≥2 — размах дня больше обычного;
   iv_vs_hv     — ATM IV к 20-дневной исторической волатильности: >1.3 — опционы дорогие (спреды/продажа),
                  <0.9 — дешёвые (покупка допустима). Это класс инструмента, не совет.
 IV вне торговых часов США неточен (котировки опционов стоят) — поле stale_iv.
@@ -26,6 +26,7 @@ from tv_quotes import QUOTES
 
 ET = ZoneInfo("America/New_York")
 MISMATCH = Path.home() / ".cache" / "invest-regime" / "price_mismatch.jsonl"
+SANE = (0.25, 3)      # стрэддл вне этих долей обычного хода — плохая котировка
 MOVES = Path.home() / ".cache" / "invest-regime" / "day_moves.jsonl"      # опорный ход: первая запись дня по бумаге — для всех
 
 
@@ -152,18 +153,22 @@ def inputs(ticker, now):
     bars = [(i.to_pydatetime(), float(r.Open), float(r.High), float(r.Low), float(r.Close), float(r.Volume))
             for i, r in m.iterrows()]
     iv, hm = None, now.strftime("%H:%M")
-    move, move_src = prev_close * hv20 / math.sqrt(252), "HV20 — опционов нет"
+    move, move_src = .8 * prev_close * hv20 / math.sqrt(252), "HV20 — опционов нет"      # .8σ — средний |ход|, как у стрэддла
     exps = [e for e in t.options if date.fromisoformat(e) >= day]
     if exps:
         ch = t.option_chain(exps[0])
         spot = bars[-1][4] if bars else prev_close
-        mid = lambda df: float(((df.bid + df.ask) / 2).where((df.bid > 0) & (df.ask > 0), df.lastPrice).iloc[0])
         c = ch.calls.iloc[(ch.calls.strike - spot).abs().argsort()[:1]]
         p = ch.puts.iloc[(ch.puts.strike - spot).abs().argsort()[:1]]
-        if hm < at_close("15:00", day):
-            move, move_src = full_day(mid(c) + mid(p), date.fromisoformat(exps[0]), now), "стрэддл"
-        else:
+        q = [float(x) for leg in (c, p) for x in (leg.bid.iloc[0], leg.ask.iloc[0])]
+        if hm >= at_close("15:00", day):
             move_src = "HV20 — до закрытия меньше часа"
+        elif not all(x > 0 for x in q):
+            move_src = "HV20 — у опционов нет живых цен"
+        elif SANE[0] <= (x := full_day(sum(q) / 2, date.fromisoformat(exps[0]), now)) / move <= SANE[1]:
+            move, move_src = x, "стрэддл"
+        else:
+            move_src = f"HV20 — стрэддл ±{x:.2f} не похож на обычный ход"
         iv = float((c.impliedVolatility.iloc[0] + p.impliedVolatility.iloc[0]) / 2) or None
     if is_open(day) and "09:30" <= hm < at_close("16:00", day):
         if not recorded(ticker, day):

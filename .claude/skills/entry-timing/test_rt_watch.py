@@ -244,6 +244,15 @@ class DayCard(unittest.TestCase):
         self.assertIn("сторож retest", msg)
         self.assertIn("отмена 98.9 (failbo), продолжение 105.7 (break)", msg)
 
+    def test_buy_level_below_expected_low_goes_down_from_it(self):
+        """Живой случай 24.12: вход 350 при лое дня ≈395.5 давал зону 395.5–350 и слом 394.5."""
+        buy = {"id": "retest", "kind": "trigger", "side": "below", "price": 90.0}
+        for cancel, lo in ((None, 88.0), (87.0, 87.0), (70.0, 88.0)):       # отмена дальше хода — не низ зоны
+            self.levels(buy, *([{"id": "x", "kind": "invalidation", "side": "below", "price": cancel}] if cancel else []))
+            c, msg = rw.day_card("XYZ", NOW, 101.0, (100.0, 4.0, None, 0.6, [], "TV", "стрэддл"))
+            self.assertEqual((c["lo"], c["hi"], c["break"]), (lo, 90.0, lo - 1))
+            self.assertIn("маловероятно", msg)
+
     def test_cancel_above_zone_refuses(self):
         self.levels({"id": "fb", "kind": "invalidation", "side": "below", "price": 98.5})
         c, msg = rw.day_card("XYZ", NOW, 101.0, (100.0, 4.0, None, 0.6, [], "TV", "стрэддл"))
@@ -342,10 +351,10 @@ class Top(unittest.TestCase):
                                           st, now)]
 
     def test_near_expected_high_then_top_on_vwap_loss_with_used_move(self):
-        st, p, got = {}, self.pos(), []
-        for hhmm, px, vol in [("09:31", 98.5, 1000), ("09:45", 101.0, 3000), ("10:30", 103.7, 6000), ("11:30", 101.4, 9000)]:
+        st, p, got = {}, self.pos(stop=90.0), []
+        for hhmm, px, vol in [("09:31", 95.5, 1000), ("09:45", 101.0, 3000), ("10:30", 103.7, 6000), ("11:30", 101.0, 9000)]:
             got += self.tick(st, p, hhmm, px, vol, "НЕЙТРАЛЬ")
-        self.assertEqual(got, ["XYZ:dayhigh", "XYZ:top"])          # used = (103.7−98.5)/4 = 1.3; VWAP ≈101.9
+        self.assertEqual(got, ["XYZ:dayhigh", "XYZ:top"])          # размах (103.7−95.5)/4 = 2.05×; VWAP ≈101.7
 
     def at_level(self, p, px, high, low):
         """Цена у ожидаемого экстремума; хай и лой дня — из потока, охрана видит бумагу впервые."""
@@ -358,12 +367,14 @@ class Top(unittest.TestCase):
         self.assertEqual(self.at_level(put, 95.9, 100.0, 95.0), [])
         self.assertEqual([k for k, _ in self.at_level(put, 96.1, 100.0, 96.05)], ["XYZ:dayhigh"])
 
-    def test_day_is_used_up_only_when_full_move_passed(self):
+    def test_range_is_unusual_from_two_moves(self):
         text = self.at_level(self.pos(), 103.9, 103.9, 101.9)[0][1]
         self.assertIn("ожидаемого хая дня 104.00", text)
-        self.assertNotIn("Ход дня выбран", text)
-        self.assertIn("пройдено 50%", text)
-        self.assertIn("Ход дня выбран", self.at_level(self.pos(), 103.9, 103.9, 99.5)[0][1])
+        self.assertIn("Размах дня 0.5×", text)
+        for low, unusual in ((99.5, False), (95.8, True)):                 # 1.1× — так к полудню в 65% дней, 2× — в 11%
+            text = self.at_level(self.pos(), 103.9, 103.9, low)[0][1]
+            self.assertEqual("больше обычного" in text, unusual, text)
+            self.assertNotIn("выбран", text)
 
     def test_position_reference_message_skips_passed_high(self):
         w, q = Path(tempfile.mkdtemp()) / "w.json", Path(tempfile.mkdtemp()) / "q.json"
@@ -379,8 +390,12 @@ class Top(unittest.TestCase):
         st, p, got = {}, self.pos(), []
         for hhmm, px, vol in [("09:31", 100.5, 1000), ("09:45", 101.0, 3000), ("10:00", 102.0, 4000), ("10:30", 100.8, 6000)]:
             got += self.tick(st, p, hhmm, px, vol, "НЕЙТРАЛЬ")
-        self.assertEqual(got, [])                                    # под VWAP, но ход не выбран и режим не против
+        self.assertEqual(got, [])                                    # под VWAP, но размах обычный и режим не против
         self.assertEqual(self.tick(st, p, "10:40", 100.7, 6500, "RISK-OFF"), ["XYZ:top"])
+        st, got = {}, []
+        for hhmm, px, vol in [("09:31", 98.5, 1000), ("09:45", 101.0, 3000), ("10:30", 103.7, 6000), ("11:30", 101.4, 9000)]:
+            got += self.tick(st, p, hhmm, px, vol, "НЕЙТРАЛЬ")
+        self.assertEqual(got, ["XYZ:dayhigh"])                       # размах 1.3× хода — обычный день, не признак хая
         st, got = {}, []
         for hhmm, px, vol in [("09:31", 99.0, 1000), ("09:45", 99.8, 3000), ("10:30", 99.2, 6000)]:
             got += self.tick(st, p, hhmm, px, vol, "RISK-OFF")
@@ -388,8 +403,8 @@ class Top(unittest.TestCase):
 
     def test_put_mirrors_to_low(self):
         st, got = {}, []
-        p = self.pos(kind="put", strike=100.0, expiry="2026-01-16", price=2.0, stop=104.0)
-        for hhmm, px, vol in [("09:31", 101.5, 1000), ("09:45", 99.0, 3000), ("10:30", 96.2, 6000), ("11:30", 98.6, 9000)]:
+        p = self.pos(kind="put", strike=100.0, expiry="2026-01-16", price=2.0, stop=110.0)
+        for hhmm, px, vol in [("09:31", 104.3, 1000), ("09:45", 99.0, 3000), ("10:30", 96.2, 6000), ("11:30", 99.0, 9000)]:
             got += self.tick(st, p, hhmm, px, vol, "НЕЙТРАЛЬ")
         self.assertEqual(got, ["XYZ:dayhigh", "XYZ:top"])
 

@@ -73,13 +73,14 @@ class DayMove(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def ask(self, day, hm, sessions, expiry):
+    def ask(self, day, hm, sessions, expiry, **legs):
         import pandas as pd
         from unittest import mock
         idx = pd.DatetimeIndex([x for x in pd.bdate_range(end=day, periods=30, tz=dp.ET)[:-1] if dp.is_open(x.date())])
         d1 = pd.DataFrame({"Close": [100 * (1.01 if i % 2 else 1) for i in range(len(idx))]}, index=idx)
         half = pd.DataFrame([{"strike": 101.0, "bid": sessions ** .5, "ask": sessions ** .5, "lastPrice": 1, "impliedVolatility": .3}])
-        t = mock.Mock(options=(expiry,), option_chain=lambda e: mock.Mock(calls=half, puts=half))
+        put = half.assign(**legs)
+        t = mock.Mock(options=(expiry,), option_chain=lambda e: mock.Mock(calls=half, puts=put))
         m5 = pd.DataFrame({k: [101.0] for k in ("Open", "High", "Low", "Close", "Volume")}, index=[pd.Timestamp(f"{day} 09:30", tz=dp.ET)])
         now = datetime.fromisoformat(f"{day}T{hm}").replace(tzinfo=dp.ET)
         with mock.patch("yfinance.Ticker", lambda x: t), mock.patch.object(dp.tv_bars, "load", lambda ts, res, n: {ts[0]: d1 if res == "1D" else m5}):
@@ -100,6 +101,24 @@ class DayMove(unittest.TestCase):
 
     def test_weekend_and_holiday_are_not_sessions(self):
         self.assertEqual(self.ask("2026-12-24", "10:47", 133 / 210 + 1, "2026-12-28"), (2.0, "стрэддл"))     # 25–27.12 биржа закрыта
+
+    def test_straddle_needs_live_quotes_on_both_legs(self):       # 24.12: старая последняя цена дала ход 19% на весь день
+        usual = self.ask("2026-12-23", "15:10", 1, "2026-12-23")[0]
+        for legs in ({"bid": 0.0, "lastPrice": 9.0}, {"ask": float("nan"), "lastPrice": 9.0}):
+            dp.MOVES.unlink(missing_ok=True)
+            move, src = self.ask("2026-12-23", "09:45", 1, "2026-12-23", **legs)
+            self.assertEqual((move, "нет живых цен" in src), (usual, True), src)
+            self.assertIn("HV20", dp.recorded("XYZ", datetime(2026, 12, 23).date())["src"])
+
+    def test_unusual_straddle_gives_way_to_history(self):
+        usual = self.ask("2026-12-23", "15:10", 1, "2026-12-23")[0]
+        for k, ok in ((.2, False), (.3, True), (2.9, True), (3.2, False)):
+            dp.MOVES.unlink(missing_ok=True)
+            move, src = self.ask("2026-12-23", "09:30", (k * usual / 2) ** 2, "2026-12-23")
+            self.assertEqual((move, src == "стрэддл"), (round(k * usual, 2) if ok else usual, ok), f"{k}: {src}")
+
+    def test_history_is_in_straddle_units(self):                  # средний |ход| = 0.8σ, как у стрэддла
+        self.assertAlmostEqual(self.ask("2026-12-23", "15:10", 1, "2026-12-23")[0], .8, delta=.02)
 
     def test_last_hour_and_before_open(self):
         move, src = self.ask("2026-12-23", "15:10", .01, "2026-12-23")
